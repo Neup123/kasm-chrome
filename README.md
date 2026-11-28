@@ -4,12 +4,48 @@ Operate an existing Kasm Firefox browser through a private driver and a signed
 Manifest V2 companion extension. Named Firefox containers keep sessions apart
 inside the existing browser and persistent home volume.
 
-**Release status:** Firefox runtime fixes have passed a local browser test.
-The new 0.1.1 source requires a matching AMO-signed extension before the
-Kasm image builds. The previous 0.1.0 XPI must not be reused. See
-[verification](docs/VERIFICATION.md) for the boundary of the local test.
+**Release and acceptance status (2026-11-28 UTC):** this integration baseline
+(`test/release-0.1.2-coolify-acceptance`, source commit
+[`fc1c636`](https://github.com/Neup123/kasm-chrome/commit/fc1c636410f2bf1b7973ff7d612c77759ed3698b))
+contains version 0.1.3 and its source-matched AMO-signed package.
+The [committed artifact metadata](artifacts/signed-artifact.json) records SHA-256
+`06daaffce4d70e47568a33bee00c15ab4df5231f754fee0ec9eefbee0deb3d46`.
+[Signed Firefox Release CI](https://github.com/Neup123/kasm-chrome/actions/runs/45971188640/job/140411752357)
+and the [recorded release evidence](https://github.com/Neup123/kasm-chrome/blob/02931d06976af28ba6ec832f90e3f71949d1b203/docs/RELEASE-ACCEPTANCE-EVIDENCE.md)
+cover disposable installation, bridge and synthetic fixture checks. [PR #14](https://github.com/Neup123/kasm-chrome/pull/14)
+promoted the signed artifact to main; repository promotion is not deployment.
+[Draft #15](https://github.com/Neup123/kasm-chrome/pull/15) records disposable
+restart and same-image synthetic profile restoration, not deployed rollback.
+
+**Separate unsigned 0.1.4 review candidates:** [#16](https://github.com/Neup123/kasm-chrome/pull/16)
+and [#17](https://github.com/Neup123/kasm-chrome/pull/17) are individual fixes;
+[#18](https://github.com/Neup123/kasm-chrome/pull/18) combines them (91 recorded
+passing tests); [#19](https://github.com/Neup123/kasm-chrome/pull/19) adds the
+generic-trigger fallback. The latter's [joint regression CI](https://github.com/Neup123/kasm-chrome/actions/runs/46090067012/job/140808667617)
+at `b24b738299ed98ab01d2bcfc02a082127583ed30` records 108/108 passing tests,
+including eight joint generic-trigger/five-tick cases. Its
+[immutable evidence record](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/docs/GENERIC-EFFORT-EVIDENCE.md)
+also records an independent unsigned archive receipt from an earlier build of
+the unchanged extension tree (7/7 payload blobs match); it does not identify
+the later archive's bytes. These drafts are not part of this baseline, and
+none has a matching signed package. Never reuse the signed 0.1.3 XPI with
+changed 0.1.4 source.
+
+**Acceptance boundary:** actual ChatGPT markup, effort mutation/readback,
+approval and other real controls, current deployed runtime, external routing,
+deployed restart and image-version rollback remain unverified. All eight
+deployed acceptance criteria remain NOT RUN. The signing and authenticated
+live acceptance gates remain closed; this README is not authorization to
+sign, deploy, merge or retry the live channel. The local
+[verification record](docs/VERIFICATION.md) is historical; the broader
+[documentation draft #12](https://github.com/Neup123/kasm-chrome/pull/12)
+contains the updated matrix and candidate register.
 
 ## How it works
+
+The following describes the original production design, not verified current
+production routing. The isolated acceptance stack has its own gateway and fresh
+profile; see the linked release evidence above.
 
 An agent sends a JSON command over HTTPS with `X-API-Key`. Traefik routes only
 the API prefix to the driver. The Firefox extension opens its own authenticated
@@ -44,7 +80,7 @@ and enables no browser debugging port.
 | [Driver API](driver/README.md) | Endpoints, authentication, errors, delivery semantics and logging |
 | [OpenAPI](docs/openapi.json) | Generated from the shared command definition |
 | [Extension guide](docs/extension.md) | Permissions, container/document guards and DOM behavior |
-| [Verification](docs/VERIFICATION.md) | Local evidence and the eight outstanding live checks |
+| [Verification](docs/VERIFICATION.md) | Historical local evidence and the eight outstanding live checks; see draft #12 for the updated matrix |
 | [AMO review notes](docs/amo-reviewer-notes.md) | Signing constraints and data-transmission disclosure |
 | [Upstream provenance](third_party/foxmcp/NOTICE.md) | Scoped FoxMCP adaptation and retained MIT attribution |
 
@@ -147,6 +183,11 @@ exactly-once delivery.
 
 ## Build, sign and deploy
 
+The commands below describe the general build and release contract. Signing,
+runtime verification, live acceptance and deployment are outside the current
+documentation-only scope; do not execute those procedures or retry the closed
+channel without separate authorization.
+
 Use Node 24.22.3, Python 3, and PyYAML 6.0.3 for deployment source checks.
 
 ```bash
@@ -226,8 +267,8 @@ guard. No automatic approval or retry occurs. `tabs.setEffort` and
  
 The effort geometry and approval markup are based on reported UI observations
 and synthetic fixtures; no claim of real ChatGPT compatibility is made until
-a separately authorized, isolated account acceptance check. The existing
-signed 0.1.1 artifact remains historical and must not be used to build 0.1.2.
+a separately authorized, isolated account acceptance check. Older signed artifacts remain historical and must not be used with changed
+source.
 
 ### Viewport inspection and coordinate controls
 
@@ -262,5 +303,6 @@ accessible label `Ask ChatGPT`, without requiring a DOM ID or test ID.
 An unlabeled wrapper is searched only within six local ancestors, stopping at
 conversation/document landmarks and rejecting other editors or ambiguous controls.
 This addresses reported live error EFFORT_COMPOSER_NOT_FOUND on 0.1.2; positive
-real ChatGPT acceptance remains required. Version 0.1.3 must be independently
-signed; the verified 0.1.2 archive cannot be used with these changed sources.
+real ChatGPT acceptance remains required. A matching signed 0.1.3 artifact exists
+and has disposable Firefox Release CI evidence. The separate provisional 0.1.4
+review candidates remain unsigned; see the release status above.
