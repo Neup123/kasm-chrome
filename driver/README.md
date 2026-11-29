@@ -143,10 +143,11 @@ guard. No automatic approval or retry occurs. `tabs.setEffort` and
   `found`, exact question and description text, and `approved:false`.
   For a grant, explicitly supply the exact service name (e.g. `"GitHub"`).
   The packaged action matches the question, opens the Approval options menu,
-  checks the second item's exact full-conversation label, and verifies that
-  the form disappears. It never activates Allow once, guesses a menu item, or
-  grants an unrequested service. A timeout after activation is an unknown
-  outcome; inspect before retrying. English UI wording is required.
+  checks the unique second item's exact full-conversation label, then checks
+  the original form/trigger for a DOM completion signal. It never intentionally
+  selects Allow once or an unmatched service. A DOM completion signal is not
+  independent proof of a server-side grant. See the approval outcome reference
+  below. English UI wording is required.
 - `tabs.key`, `key: "Escape"`, `"Enter"`, `"ArrowDown"`, or
   `"Ctrl+Shift+M"`: dispatch bounded synthetic keydown/keyup events on the
   target document's focused element. These are not trusted native input,
@@ -158,6 +159,77 @@ The effort geometry and approval markup are based on reported UI observations
 and synthetic fixtures; no claim of real ChatGPT compatibility is made until
 a separately authorized, isolated account acceptance check. The existing
 signed 0.1.1 artifact remains historical and must not be used to build 0.1.2.
+
+### Approval outcome and evidence limits (reference only)
+
+The authenticated live gate is closed. This section documents existing
+behavior, not permission to inspect, open a menu, grant a service, retry, or
+connect through an alternate channel. A future grant requires separate explicit
+authorization for the exact service and dedicated conversation.
+
+The [shared request contract](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/extension/protocol.js#L123-L126)
+accepts an optional service string matching the bounded service-name pattern;
+an omitted service is inspection only. The
+[baseline approval implementation](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/extension/content.js#L440-L503)
+and [candidate implementation](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L547-L610)
+were retrieved and compared as exact source blocks: both approval functions,
+the clickSequence, clickElementAt and pointTarget helpers are identical across
+the two refs. The protocol blob is also identical. This is a bounded source
+comparison, not proof that all runtime behavior is identical.
+
+| Result or error | Meaning and limit |
+| --- | --- |
+| found:false, approved:false | No matching visible approval form located. This does not establish that a previous grant succeeded or that no other prompt layout exists. |
+| found:true, approved:false, question, description | Read-only discovery of the matched DOM prompt; does not open the menu or grant. |
+| APPROVAL_AMBIGUOUS / APPROVAL_TEXT_NOT_FOUND / APPROVAL_TEXT_TOO_LONG | Discovery or prompt revalidation cannot establish the expected form/text; no grant selection at these checks. A menu may have opened if revalidation failed. |
+| APPROVAL_SERVICE_MISMATCH | Exact normalized question does not match the requested service (optional final question mark); before opening or selecting a grant. |
+| APPROVAL_MENU_ALREADY_OPEN / APPROVAL_MENU_AMBIGUOUS / APPROVAL_MENU_NOT_OPEN | Menu state cannot be established; no grant selection at these checks, but opening events may already have occurred. |
+| APPROVAL_CHANGED / APPROVAL_OPTION_NOT_VERIFIED | Original prompt binding or unique exact second menu-item label failed revalidation; no grant item selected by these checks. |
+| APPROVAL_NOT_CONFIRMED | Grant-item dispatch occurred, but expected DOM completion signal was not observed. Actual outcome unknown; no automatic retry. |
+| found:true, approved:true, scope:conversation | The original form detached OR no matching open menu remained and the original trigger was not visible. This DOM signal is not proof of persistent service permission or server-side acceptance. |
+| Shared pointer/document errors, timeout or disconnect | May occur during or after activation; do not infer no effect or replay blindly. |
+
+The initial inspection and the later grant are separate requests. The request
+contains the service, not an inspection ID or the earlier question/description
+hash. A grant re-discovers its own initial prompt and rechecks its own original
+form, trigger, alert, question and description after opening the menu. It does
+not independently bind the grant to a previous inspection response or verify
+the actual conversation identity beyond existing tab/document guards. The
+operator's authorization must therefore not be inferred from a service name,
+an earlier inspection or a disappeared form. The visible prompt should be
+verified in the authorized conversation before a grant, only after the closed
+gate is separately lifted.
+
+**Executed historical fixture evidence, independently reconciled in this turn.**
+The three approval test definitions and fixture blocks were retrieved at both
+source refs and compared exactly. Each of the three names occurs exactly once
+as a passing test in [baseline-source validation job 140531948357](https://github.com/Neup123/kasm-chrome/actions/runs/46006819676/job/140531948357)
+and [final candidate validation job 140808996419](https://github.com/Neup123/kasm-chrome/actions/runs/46090173037/job/140808996419).
+The former checked out the test merge of draft #15 head
+a398d56564f22f55ced6322b2956c24bbd305c47 into the integration baseline;
+GitHub compare shows only a workflow, a fixture script and evidence document
+changed, no extension or tests. The latter checked out the test merge of
+final #19 into the same integration baseline. Logs report 73/73 and 108/108
+respectively, both zero failed/skipped. These are existing jobs, not newly
+executed tests.
+
+- [Inspection, mismatch and grant fixture](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/tests/extension-content.test.js#L168-L202):
+  inspection returns exact question/description, counts [once, full, opened]
+  = [0,0,0]; wrong service rejects; matching grant results [0,1,1];
+  subsequent discovery returns found:false, approved:false.
+- [Wrong second item fixture](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/tests/extension-content.test.js#L203-L207):
+  APPROVAL_OPTION_NOT_VERIFIED, counts [0,0,1], demonstrating that an error
+  can leave the menu open without a grant.
+- [Pointerdown/focus-trap fixture](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/tests/extension-content.test.js#L312-L317):
+  counts [0,1,1], including one menu opening despite the original section
+  becoming aria-hidden.
+
+The remaining result/error interpretations above are static source review,
+not separately executed tests for every error branch. In particular no live
+prompt structure, prompt change race, persistent grant, subsequent connector
+operation, server-side permission state or real account outcome was verified.
+All eight deployed acceptance criteria remain NOT RUN; no signing, runtime
+test, workflow dispatch, live connection, deployment or merge was performed.
 
 ### Viewport inspection and coordinate controls
 
