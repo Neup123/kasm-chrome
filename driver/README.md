@@ -156,8 +156,10 @@ guard. No automatic approval or retry occurs. `tabs.setEffort` and
  
 The effort geometry and approval markup are based on reported UI observations
 and synthetic fixtures; no claim of real ChatGPT compatibility is made until
-a separately authorized, isolated account acceptance check. The existing
-signed 0.1.1 artifact remains historical and must not be used to build 0.1.2.
+a separately authorized, isolated account acceptance check. The signed 0.1.3 integration artifact has recorded disposable Firefox Release
+fixture evidence; it must not be reused with changed 0.1.4 candidate source.
+See the [release evidence](https://github.com/Neup123/kasm-chrome/pull/12) and
+[final unsigned candidate](https://github.com/Neup123/kasm-chrome/pull/19).
 
 ### Viewport inspection and coordinate controls
 
@@ -185,3 +187,59 @@ Effort drag and approval use the same hit-test primitives; the approval
 options trigger is hit near its right edge and the verified conversation
 menu item is hit-tested before activation. These are synthetic events
 (`isTrusted=false`); isolated real application verification remains required.
+
+### Effort outcome and error interpretation (reference only)
+
+The authenticated live gate is closed. This section documents source behavior,
+not authorization to issue requests, retry errors, or use an alternate channel.
+The signed integration baseline is 0.1.3; draft #19 is a separate unsigned
+0.1.4 candidate and its additional behavior is not present in the baseline.
+
+The [shared protocol](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/protocol.js#L119-L120)
+accepts exactly Low, Medium or High as request values; other values are rejected
+with INVALID_COMMAND. The [baseline implementation](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/extension/content.js#L397-L438)
+requires a known composer label before opening the picker and a matching
+composer label after a drag. A generic trigger returns EFFORT_CURRENT_UNKNOWN
+before opening. In the [candidate implementation](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L470-L546),
+a generic trigger can open an explicitly associated popup and read the named
+slider's supported value before deciding whether to drag. The current level
+must not be inferred from its index or from the word Thinking. No new request
+value or API field is introduced.
+
+| Candidate result or error | What the source establishes | Outcome limit |
+| --- | --- | --- |
+| changed:false, verified:true | Exact supported current value equals requested level; no effort drag | Generic fallback may already have opened the picker; not a read-only operation overall |
+| changed:true, verified:true | Guarded drag followed by exact supported composer label or same still-associated slider and matching value | Synthetic DOM readback is not live application acceptance |
+| EFFORT_COMPOSER_NOT_FOUND / EFFORT_COMPOSER_AMBIGUOUS / EFFORT_PICKER_NOT_UNIQUE | Initial discovery rejects missing or ambiguous controls before opening; composer checks can also run again after generic popup opening | No drag in these pre-drag paths; popup state may differ if a later check failed |
+| EFFORT_CURRENT_UNKNOWN | No exact supported value; generic association/value may be missing, unsupported or ambiguous | No effort drag; picker may have been opened for inspection |
+| EFFORT_PICKER_AMBIGUOUS / EFFORT_PICKER_NOT_OPEN | Matching popup cannot be uniquely established or did not open as expected | No effort drag; opening events may already have occurred |
+| EFFORT_TICKS_NOT_UNIQUE / EFFORT_GEOMETRY_UNVERIFIED / EFFORT_TRACK_NOT_FOUND / EFFORT_TRACK_AMBIGUOUS | Complete row, track or associated-slider ownership checks failed before drag | No effort drag; popup may remain open |
+| EFFORT_NOT_APPLIED | Final requested level was not confirmed after dispatch; for example final Extra High or a closed popup with unchanged generic trigger | Mutation may have occurred; not evidence of rollback or unchanged level |
+| POINT_TARGET_CHANGED / COMMAND_EXPIRED / TARGET_CHANGED or other shared pointer/document guards | Can interrupt dispatch or readback, not necessarily before mutation | Outcome unknown unless independently observed |
+| COMMAND_TIMEOUT / BRIDGE_DISCONNECTED | Transport outcome alone cannot establish whether the action ran | Do not blindly replay a mutation |
+
+The result object includes previous only on changed:true success. An unchanged
+success has no previous field. The popup may remain open; the code does not
+promise to close it. Pointer cancellation on interrupted drag is not an undo
+operation. No error code authorizes a retry; when separately authorized to
+operate in the future, inspect the actual state before deciding on any fresh
+mutation. Do not retry or inspect the live channel while the gate is closed.
+
+Source evidence: [composer discovery](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L224-L290),
+[complete row geometry](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L431-L469),
+[dispatch and final readback](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L504-L546),
+and [shared document guards](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L15-L23).
+
+**Evidence receipt:** retrieved the [17 generic and joint regression definitions](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/tests/extension-content.test.js#L551-L682)
+and matched every literal test name to exactly one passing entry in [final CI job 140808996419](https://github.com/Neup123/kasm-chrome/actions/runs/46090173037/job/140808996419).
+The retrieved log shows GitHub's test merge ref e67a102 combining the exact
+candidate head with integration, 108 tests, 108 pass, 0 fail, 0 skipped.
+The 17/17 matching subset includes generic already-High with one popup opening
+and no drag release, missing/unsupported current values, partial/unrelated
+tracks with no drag, and failed readback after a recorded release. The joint
+fixtures explicitly assert pointerdown and release counts. The table's other
+error paths are source interpretations, not a claim that each possible timing
+or error combination has an executed regression. No new CI, runtime or live
+check was performed. Actual UI metadata, actual effort selection/readback,
+signed 0.1.4 installation and all eight deployed acceptance criteria remain
+NOT RUN. Signing and authenticated live gates remain closed.
