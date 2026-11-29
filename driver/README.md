@@ -159,29 +159,115 @@ and synthetic fixtures; no claim of real ChatGPT compatibility is made until
 a separately authorized, isolated account acceptance check. The existing
 signed 0.1.1 artifact remains historical and must not be used to build 0.1.2.
 
-### Viewport inspection and coordinate controls
+### Viewport inspection and coordinate controls (reference only)
 
-These three commands are ChatGPT-only. Coordinates are CSS viewport pixels,
-not page-scroll offsets or screenshot/device pixels. The map returns up to 150
-visible enabled semantic controls and common role-less pointer/drag affordances
-(bounded labels/text and bounding rectangles; scanning capped at 10,000 nodes);
-it reports truncation and is not a screenshot or guarantee of hitability.
-Role-less controls are reachable with point inspection.
+The authenticated live gate is closed. These contracts are documentation, not
+authorization to inspect a live page, send events, retry or use another
+execution channel.
 
-- `tabs.mapInteractive`: no extra fields; read-only visible control inventory.
-- `tabs.inspectAt`: `x`, `y`; hit-tests with elementFromPoint and returns the
-  element plus ancestors (tag, explicit role, ariaLabel, text, rect), viewport
-  and an inspectionId. A new inspection supersedes the previous one.
-- `tabs.clickAt`: identical `x`, `y`, and the returned `inspectionId`.
-  The one-use inspection expires after 30 seconds and is bound to the document,
-  URL, exact target, ancestry and geometry. Changed or covered targets fail.
-  The action dispatches pointer/mouse events at the inspected point, not a
-  center click or native browser input. Inspect the application's response
-  before retrying; dispatch does not establish acceptance.
+All three commands are restricted to the ChatGPT origin and use the existing
+tab/document guards. Coordinates are CSS viewport pixels, not page-scroll
+offsets or screenshot/device pixels. The
+[shared protocol](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/extension/protocol.js#L137-L147)
+requires finite coordinates in the inclusive range 0–32767 and a 32-character
+lowercase hexadecimal inspectionId for clickAt. A point must also lie inside
+the actual viewport.
+
+- `tabs.mapInteractive`: read-only inventory of visible, enabled semantic
+  controls and common role-less pointer/drag affordances whose rectangles
+  intersect the viewport. It scans at most 10,000 elements and returns at most
+  150 descriptors, with a truncation flag when a limit prevents continuing.
+  It does not hit-test every mapped item. A visible mapped item is not proof
+  that it is unobstructed, actionable, or the intended target.
+- `tabs.inspectAt`: hit-tests x/y and checks connectivity, geometry,
+  interactability, credential ancestry and the exclusion of nested browsing
+  context targets. Returns inspectionId, x/y, viewport, element, ancestors and
+  expiresInMs (30000). Each descriptor contains tag, role (explicit or inferred
+  by the packaged mapping, possibly null), ariaLabel, text and rect. Labels
+  and text are capped at 300 characters each; the chain is capped at 64
+  descriptors including the target. It is not a complete DOM snapshot, full
+  accessibility tree, screenshot, or application-state proof.
+- `tabs.clickAt`: consumes the saved inspection at entry to the content
+  handler, before checking its ID, URL, expiration, coordinates or target.
+  It re-hit-tests the exact x/y, compares the target object's identity and
+  the serialized bounded descriptor chain, then performs guarded synthetic
+  pointer/mouse dispatch. The chain comparison does not establish identity
+  of every ancestor node, every DOM attribute, text beyond the cap, or
+  unchanged application state. Successful dispatch is not application
+  acceptance.
+
+#### Inspection lifecycle and error outcomes
+
+The [inspection implementation](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L340-L347)
+clears any previous inspection before hit-testing, even if the new inspection
+fails. A successful inspection stores exactly one record in the document's
+executor, including the target reference, URL, point, bounded serialized
+chain and a 30-second expiration. mapInteractive does not create, refresh or
+consume that record. The
+[click handler](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L407-L418)
+clears the record before checking it; even rejected clicks that reach this
+handler consume it. Rejection by shared guards or protocol validation before
+handler entry is distinct and does not prove that the record was consumed.
+
+| Result or error | Meaning and evidence limit |
+| --- | --- |
+| Inspection result | A point was hit-tested and a bounded snapshot saved; no click or grant was activated. |
+| INSPECTION_REQUIRED | No matching unexpired saved record for this URL; no pointer sequence in this handler. |
+| POINT_NOT_INSPECTED | Coordinates differ from saved point; no pointer sequence; saved record consumed. |
+| POINT_OUTSIDE_VIEWPORT / POINT_NOT_FOUND / HIT_TEST_UNAVAILABLE / FRAME_FORBIDDEN / CREDENTIAL_INPUT_FORBIDDEN | Hit-test guard rejects that operation at the check; if raised before dispatch no click sequence starts. Shared pointer checks can also run during a sequence. |
+| POINT_TARGET_CHANGED | Target identity, bounded descriptor snapshot or hit-test no longer matches; before dispatch this prevents a click, but this code can also arise after pointer events have occurred. |
+| dispatched:true, synthetic:true | Packaged event sequence returned successfully, not trusted native input, acceptance or a server-side result. |
+| COMMAND_EXPIRED / TARGET_CHANGED / COMMAND_TIMEOUT / BRIDGE_DISCONNECTED | Execution may have been interrupted or the response lost; no rollback or no-effect guarantee. |
+
+The pointer sequence rechecks the hit target before pointerdown and before
+the final click. It releases on the original target in a finally block
+after pointerdown. A changed target or deadline can interrupt a sequence
+after events have already been emitted. A successful click does not guarantee
+that default application behavior occurred. Do not replay a mutation or a
+consumed inspection. No retry or live inspection is authorized while the
+gate is closed.
 
 No new host permission, arbitrary code, frame traversal, credential input,
 automatic approval, replay or native privileged keyboard/pointer API is added.
-Effort drag and approval use the same hit-test primitives; the approval
-options trigger is hit near its right edge and the verified conversation
-menu item is hit-tested before activation. These are synthetic events
-(`isTrusted=false`); isolated real application verification remains required.
+Effort drag and approval reuse the same hit-test primitives. All events are
+synthetic (isTrusted=false); real application acceptance remains NOT RUN.
+
+#### Independently reconciled historical evidence
+
+Retrieved the integration source at `fc1c636410f2bf1b7973ff7d612c77759ed3698b` and the final unsigned
+candidate #19 at `fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d`. The complete coordinate-control block,
+pointer helper, document guard, interactability and credential helper block,
+ChatGPT origin/visibility helper block and text helper were compared exactly
+and match across both refs. The shared protocol blob is identical
+(`d149897d904ce57eb9f7cedc1b6ebe429de319d1`). This bounded equality is
+not proof that all runtime behavior is identical.
+
+Source: [baseline coordinate block](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/extension/content.js#L244-L374),
+[candidate coordinate block](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L300-L430),
+[guard and request dispatch](https://github.com/Neup123/kasm-chrome/blob/fe7ea04ffcac34540157bbe2d4dcd91b5a276b2d/extension/content.js#L632-L651).
+The [four fixture definitions](https://github.com/Neup123/kasm-chrome/blob/fc1c636410f2bf1b7973ff7d612c77759ed3698b/tests/extension-content.test.js#L276-L324)
+were retrieved at both refs; the entire line range matches exactly. Each of
+the four literal test names was matched once to a passing entry in both
+[baseline-source validation job 140531948357](https://github.com/Neup123/kasm-chrome/actions/runs/46006819676/job/140531948357)
+and [final candidate validation job 140808996419](https://github.com/Neup123/kasm-chrome/actions/runs/46090173037/job/140808996419).
+The baseline job checked out a test merge of draft #15 into integration;
+the candidate job checked out a test merge of #19 into the same integration
+commit. The logs show 73/73 and 108/108 passes respectively, zero failures
+or skips. These are historical CI receipts, not newly executed tests.
+
+| Fixture | Assertions inspected |
+| --- | --- |
+| Coordinate inspection and off-center sequence | Map returns one visible control, inspection identifies the child and button ancestor without events, exactly six synthetic events at the requested point, reused inspection rejected. |
+| Changed, covered, uninspected and credential targets | Changed coordinates, changed text, overlay, credential field and out-of-viewport point reject; neither button click counter increments. |
+| Fixture origin exclusion | inspectAt, clickAt and mapInteractive reject the internal fixture URL. |
+| Interactive mapping | Includes a button and role-less drag track, excludes password and hidden controls. |
+
+The lifecycle details for failed replacement inspections, invalid IDs,
+expiration, the exact 64-descriptor cap and interruption timing are static
+source interpretations, not separately executed fixture cases in this
+reconciliation. The map fixture name mentions offscreen targets; the
+offscreen rectangle assertion is in the first coordinate fixture. No live
+geometry, real browser hit-test fidelity, application acceptance, signed
+0.1.4 runtime or any of the eight deployed acceptance criteria is established.
+No new test execution, signing, runtime verification, live request,
+deployment or merge was performed.
