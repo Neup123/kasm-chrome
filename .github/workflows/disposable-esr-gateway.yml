@@ -1,4 +1,4 @@
-name: Disposable ESR gateway and KasmVNC
+name: Disposable ESR gateway and KasmVNC framebuffer
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-kasmvnc' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-kasmvnc-framebuffer' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -53,6 +53,11 @@ jobs:
           trap cleanup EXIT
           compose config --quiet
           compose build firefox driver gateway bootstrap
+          # Install the maintained browser test client at build time only.
+          docker build -t "$project-playwright" - <<'DOCKER'
+          FROM mcr.microsoft.com/playwright/python:v1.56.1-noble
+          RUN pip install --no-cache-dir playwright==1.56.1
+          DOCKER
           compose up -d --no-build init firefox driver gateway
           compose exec -T gateway nginx -v
           compose exec -T firefox firefox-esr --version
@@ -187,3 +192,69 @@ jobs:
             console.log('PASS: both gateway listeners authenticated KasmVNC UI and actual RFB WebSocket; no desktop interaction');
           })().catch(e=>{console.error(e.message);process.exitCode=1;});
           JS
+          # The actual served Kasm/noVNC client, not a second RFB implementation.
+          docker run --rm -i --init --user pwuser --cap-drop ALL \
+            --security-opt no-new-privileges --shm-size=512m \
+            --network "${project}_acceptance-front" \
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY'
+          import hashlib, json, os
+          from playwright.sync_api import sync_playwright
+          pw = os.environ['SERVICE_PASSWORD_ACCEPTANCEVNC']
+          # CI-only HTTP origins emulate secure-context browser APIs; no external TLS claim.
+          origins = ['http://gateway', 'http://gateway:8081']
+          with sync_playwright() as p:
+              browser = p.chromium.launch(args=[
+                  '--unsafely-treat-insecure-origin-as-secure=' + ','.join(origins)])
+              print('Chromium ' + browser.version, flush=True)
+              for root in origins:
+                  context = browser.new_context(
+                      http_credentials={'username':'kasm_user','password':pw,'origin':root},
+                      viewport={'width':1280,'height':800})
+                  page = context.new_page()
+                  sockets = []
+                  page.on('websocket', lambda ws: sockets.append(ws.url))
+                  response = page.goto(root + '/?autoconnect=1&encrypt=0&video_rendering_mode=canvas2d',
+                                       wait_until='domcontentloaded', timeout=30000)
+                  assert response.status == 200
+                  try:
+                      page.wait_for_function(
+                          "() => document.documentElement.classList.contains('noVNC_connected')",
+                          timeout=60000)
+                      sample = page.wait_for_function("""() => {
+                          const c = document.querySelector('#noVNC_container canvas');
+                          if (!c || c.width < 320 || c.height < 200) return false;
+                          const ctx = c.getContext('2d');
+                          if (!ctx) return false;
+                          const data = ctx.getImageData(0,0,c.width,c.height).data;
+                          const colors = new Set();
+                          let opaque = 0, count = 0;
+                          for (let i=0; i<data.length; i+=64) {
+                              count++;
+                              if(data[i+3]===255) {
+                                  opaque++;
+                                  colors.add((data[i]<<16)|(data[i+1]<<8)|data[i+2]);
+                              }
+                          }
+                          if (opaque < count*0.9 || colors.size < 32) return false;
+                          return {width:c.width,height:c.height,opaqueSamples:opaque,
+                                  samples:count,distinctColors:colors.size};
+                      }""", timeout=60000).json_value()
+                      assert any(u == root.replace('http:', 'ws:') + '/websockify' for u in sockets), 'Expected gateway WebSocket absent'
+                      png = page.locator('#noVNC_container canvas').first.screenshot(timeout=10000)
+                      assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png)>1024
+                      assert page.evaluate("document.documentElement.classList.contains('noVNC_connected')")
+                      print('PASS ' + root + ' actual noVNC connected; framebuffer ' +
+                            json.dumps(sample) + '; canvas PNG bytes=' + str(len(png)) +
+                            ' sha256=' + hashlib.sha256(png).hexdigest(), flush=True)
+                  except Exception:
+                      # Only bounded, non-secret diagnostics; no page dump or credential values.
+                      print('FAIL ' + root + ' connected=' + str(page.evaluate(
+                          "document.documentElement.classList.contains('noVNC_connected')")) +
+                          ' canvas_count=' + str(page.locator('#noVNC_container canvas').count()) +
+                          ' websocket_count=' + str(len(sockets)), flush=True)
+                      raise
+                  finally:
+                      context.close()
+              browser.close()
+          print('PASS: both gateway listeners completed actual noVNC RFB session and rendered desktop framebuffer', flush=True)
+          PY
