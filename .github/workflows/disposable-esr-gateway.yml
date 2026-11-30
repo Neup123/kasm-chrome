@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-novnc-input-transport' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-remote-x11-input' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -70,6 +70,15 @@ jobs:
               fi; \
               test -s /opt/browser-source
           DOCKER
+          # Add read-only X11 observation utilities to the disposable image only.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('firefox/Dockerfile.esr')
+          s=p.read_text()
+          old='--no-install-recommends firefox-esr'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+' xinput xdotool x11-utils x11-xserver-utils'))
+          PY
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
           compose exec -T gateway nginx -v
@@ -205,11 +214,42 @@ jobs:
             console.log('PASS: both gateway listeners authenticated KasmVNC UI and actual RFB WebSocket; no desktop interaction');
           })().catch(e=>{console.error(e.message);process.exitCode=1;});
           JS
-          # The actual served Kasm/noVNC client, not a second RFB implementation.
+          # Independent native X11 observer, separate from the front-only client.
+          snapshot() {
+            compose exec -T firefox python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          def out(*cmd): return subprocess.check_output(cmd,text=True,timeout=8)
+          root=out('xprop','-root','_NET_ACTIVE_WINDOW')
+          wid=re.search(r'0x[0-9a-fA-F]+',root).group()
+          assert int(wid,16)>0, 'No active X11 window'
+          props=out('xprop','-id',wid,'_NET_WM_PID','WM_CLASS')
+          pid=int(re.search(r'_NET_WM_PID[^=]*=\s*(\d+)',props).group(1))
+          args=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+          exe=Path(os.readlink(f'/proc/{pid}/exe')).name
+          focus=int(out('xdotool','getwindowfocus').strip())
+          mapped='Map State: IsViewable' in out('xwininfo','-id',wid)
+          profile=any(a==b'-profile' and b==b'/esr-profile' for a,b in zip(args,args[1:]))
+          record=dict(window=int(wid,16),focus=focus,pid=pid,exe=exe,mapped=mapped,
+                      firefoxClass='firefox' in props.lower(),profileArgument=profile)
+          print(json.dumps(record),flush=True)
+          assert mapped and focus==int(wid,16) and 'firefox' in exe.lower() and record['firefoxClass'] and profile, record
+          PY
+          }
+          before_rc=0
+          snapshot > "$work/x11-before.json" || before_rc=$?
+          cat "$work/x11-before.json"
+          # Observe only the disposable X server. No local X11 event injection.
+          compose exec -T firefox sh -c 'exec timeout 300 stdbuf -oL xinput test-xi2 --root' > "$work/x11-events.log" 2>&1 &
+          monitor_pid=$!
+          sleep 2
+          kill -0 "$monitor_pid"
+          # Actual served Kasm/noVNC client, not a second RFB implementation.
+          client_rc=0
           docker run --rm -i --init --user pwuser --cap-drop ALL \
             --security-opt no-new-privileges --shm-size=512m \
             --network "${project}_acceptance-front" \
-            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY'
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY' || client_rc=$?
           import hashlib, json, os
           from pathlib import Path
           from playwright.sync_api import sync_playwright
@@ -272,7 +312,8 @@ jobs:
                       frames.clear()
                       canvas.click(position={'x':300,'y':300})
                       canvas.focus()
-                      page.keyboard.press('q')
+                      probe_key='q' if root.endswith('8081') else 'z'
+                      page.keyboard.press(probe_key)
                       page.wait_for_timeout(600)
                       key=[]
                       pointer=[]
@@ -288,7 +329,7 @@ jobs:
                               pointer.append(int.from_bytes(payload[1:3],'big'))
                       focus=page.evaluate("() => ({tag:document.activeElement?.tagName,id:document.activeElement?.id})")
                       print('INPUT transport '+root+' '+json.dumps({'focus':focus,'keys':key,'pointerMasks':pointer,'binaryFrameTypesAndLengths':[[p[0],len(p)] for p in frames if isinstance(p,bytes) and p]}),flush=True)
-                      assert (113,1) in key and (113,0) in key, 'Missing q press/release RFB frames'
+                      assert (ord(probe_key),1) in key and (ord(probe_key),0) in key, 'Missing synthetic key press/release RFB frames'
                       assert any(m&1 for m in pointer) and any(m==0 for m in pointer), 'Missing left pointer press/release RFB frames'
                       assert page.evaluate("document.documentElement.classList.contains('noVNC_connected')")
                       print('PASS: '+root+' actual noVNC graphical input emitted RFB key and pointer press/release through gateway WebSocket',flush=True)
@@ -303,4 +344,43 @@ jobs:
                       context.close()
               browser.close()
           print('PASS: both gateway listeners completed actual noVNC RFB session and rendered desktop framebuffer', flush=True)
+          PY
+          after_rc=0
+          snapshot > "$work/x11-after.json" || after_rc=$?
+          cat "$work/x11-after.json"
+          # Resolve keycodes from the observed server, rather than assuming a layout.
+          compose exec -T firefox xmodmap -pk > "$work/keymap"
+          # The observer timeout is bounded; stop the local exec attachment after flush.
+          sleep 1
+          kill "$monitor_pid" 2>/dev/null || true
+          wait "$monitor_pid" 2>/dev/null || true
+          python3 - "$work" "$before_rc" "$after_rc" "$client_rc" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          work=Path(sys.argv[1])
+          text=(work/'x11-events.log').read_text(errors='replace')
+          keymap=(work/'keymap').read_text()
+          def keycode(key):
+              matches=[int(l.split()[0]) for l in keymap.splitlines() if re.search(r'\('+key+r'\)',l)]
+              assert len(matches)==1, (key,matches)
+              return matches[0]
+          events=[]
+          for chunk in re.split(r'(?=EVENT type )',text):
+              kind=re.search(r'EVENT type \d+ \(([^)]+)\)',chunk)
+              detail=re.search(r'\bdetail:\s*(\d+)',chunk)
+              if kind and detail: events.append((kind.group(1),int(detail.group(1))))
+          expected=[('RawKeyPress',keycode('z')),('RawKeyRelease',keycode('z')),
+                    ('RawKeyPress',keycode('q')),('RawKeyRelease',keycode('q'))]
+          print('X11 raw synthetic events '+json.dumps([e for e in events if e in expected or e in [('RawButtonPress',1),('RawButtonRelease',1)]]))
+          at=0
+          for e in events:
+              if at<len(expected) and e==expected[at]: at+=1
+          assert at==len(expected), 'Missing ordered X11 raw key press/release pairs'
+          assert events.count(('RawButtonPress',1))>=2 and events.count(('RawButtonRelease',1))>=2, 'Missing X11 raw left-button pairs'
+          print('PASS: remote X11 server observed ordered synthetic keyboard and pointer events')
+          assert sys.argv[2:]==['0','0','0'], 'Window/profile snapshot or noVNC client failed'
+          before=json.loads((work/'x11-before.json').read_text())
+          after=json.loads((work/'x11-after.json').read_text())
+          assert before==after, 'Firefox window/profile/focus changed across input'
+          print('PASS: visible focused Firefox window and exact ESR profile PID correlated before and after noVNC input '+json.dumps(after))
           PY
