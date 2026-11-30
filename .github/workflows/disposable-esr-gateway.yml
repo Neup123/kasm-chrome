@@ -236,7 +236,9 @@ jobs:
               let tabs=[];
               for(let i=0;i<60;i++){
                 tabs=await cmd('tabs.list',{container});
-                if(tabs.length===1&&tabs[0].url===expected&&tabs[0].status==='complete')break;
+                if(tabs.length===1&&tabs[0].url===expected&&tabs[0].status==='complete'&&
+                   tabs[0].cookieStoreId===id.cookieStoreId&&(!created||tabs[0].tabId===created.tabId)&&
+                   (!(seed&&slot==='B')||tabs[0].active===true))break;
                 await new Promise(r=>setTimeout(r,500));
               }
               assert.equal(tabs.length,1,container+' expected one allowed tab; observed '+JSON.stringify(tabs));
@@ -245,7 +247,7 @@ jobs:
               assert.equal(tab.url,expected);
               assert.equal(tab.status,'complete');
               if(created)assert.equal(tab.tabId,created.tabId);
-              if(seed&&slot==='B')assert.equal(tab.active,true);
+              if(seed&&slot==='B')assert.equal(tab.active,true,container+' expected active tab after bounded readiness; observed '+JSON.stringify(tab));
 
               let read;
               for(let i=0;i<30;i++){
