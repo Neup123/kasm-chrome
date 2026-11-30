@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-kasmvnc-framebuffer' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-framebuffer-client-install' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -55,8 +55,18 @@ jobs:
           compose build firefox driver gateway bootstrap
           # Install the maintained browser test client at build time only.
           docker build -t "$project-playwright" - <<'DOCKER'
-          FROM mcr.microsoft.com/playwright/python:v1.56.1-noble
-          RUN pip install --no-cache-dir playwright==1.56.1
+          FROM python:3.12-bookworm
+          ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+          RUN pip install --no-cache-dir playwright==1.56.1 \
+              && useradd --create-home --uid 1000 pwuser \
+              && if python -m playwright install --with-deps chromium; then \
+                   echo 'bundled' >/opt/browser-source; \
+                 else \
+                   apt-get update && apt-get install -y --no-install-recommends chromium \
+                   && echo 'system' >/opt/browser-source; \
+                 fi \
+              && test -s /opt/browser-source \
+              && chmod -R a+rX /opt/pw-browsers 2>/dev/null || test "$(cat /opt/browser-source)" = system
           DOCKER
           compose up -d --no-build init firefox driver gateway
           compose exec -T gateway nginx -v
@@ -198,12 +208,16 @@ jobs:
             --network "${project}_acceptance-front" \
             --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY'
           import hashlib, json, os
+          from pathlib import Path
           from playwright.sync_api import sync_playwright
           pw = os.environ['SERVICE_PASSWORD_ACCEPTANCEVNC']
           # CI-only HTTP origins emulate secure-context browser APIs; no external TLS claim.
           origins = ['http://gateway', 'http://gateway:8081']
           with sync_playwright() as p:
-              browser = p.chromium.launch(args=[
+              source = Path('/opt/browser-source').read_text().strip()
+              assert source in ('bundled', 'system')
+              print('Browser installation source: ' + source, flush=True)
+              browser = p.chromium.launch(executable_path='/usr/bin/chromium' if source == 'system' else None, args=[
                   '--unsafely-treat-insecure-origin-as-secure=' + ','.join(origins)])
               print('Chromium ' + browser.version, flush=True)
               for root in origins:
