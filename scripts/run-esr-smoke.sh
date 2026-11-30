@@ -14,6 +14,15 @@ if [ "${SIGNED_RELEASE_BACKUP_SMOKE:-0}" = 1 ] || [ "${ESR_BACKUP_SMOKE:-0}" = 1
     test "${SIGNED_RELEASE_SMOKE:-0}" = 0
   fi
 fi
+# A rollback rehearsal uses only an ancestor source tree and the disposable copy.
+if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+  test "${ESR_BACKUP_SMOKE:-0}" = 1
+  test "${SIGNED_RELEASE_SMOKE:-0}" = 0
+  test "${GITHUB_ACTIONS:-}" = true
+  test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+  test "$(git rev-parse --verify "${ESR_ROLLBACK_REF}^{commit}")" = "$ESR_ROLLBACK_REF"
+  git merge-base --is-ancestor "$ESR_ROLLBACK_REF" HEAD
+fi
 version=$(python3 -c 'import json; print(json.load(open("extension/manifest.json"))["version"])')
 prefix="kasm-esr-${GITHUB_RUN_ID:-$$}-${GITHUB_RUN_ATTEMPT:-1}"
 network="$prefix-net"
@@ -38,6 +47,17 @@ else
   docker build -f firefox/Dockerfile.esr -t "$prefix-firefox" .
 fi
 docker build -f driver/Dockerfile -t "$prefix-driver" .
+if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+  mkdir "$tmp/prior-source"
+  git archive "$ESR_ROLLBACK_REF" | tar -xf - -C "$tmp/prior-source"
+  prior_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$tmp/prior-source/extension/manifest.json")
+  test "$prior_version" != "$version"
+  cmp firefox/Dockerfile.esr "$tmp/prior-source/firefox/Dockerfile.esr"
+  docker build -f "$tmp/prior-source/firefox/Dockerfile.esr" -t "$prefix-prior-firefox" "$tmp/prior-source"
+  prior_image=$(docker image inspect --format '{{.Id}}' "$prefix-prior-firefox")
+  test "$prior_image" != "$(docker image inspect --format '{{.Id}}' "$prefix-firefox")"
+  printf 'PASS: distinct prior ESR image built from %s; extension %s; image %s\n' "$ESR_ROLLBACK_REF" "$prior_version" "$prior_image"
+fi
 # Synthetic credentials are generated on the runner; never print or upload them.
 python3 - "$tmp" <<'PY'
 import json, pathlib, secrets, sys
@@ -62,10 +82,11 @@ docker run -d --name "$driver" --network "$network" --network-alias driver \
   "$prefix-driver"
 start_browser() {
   local profile="$1"
+  local image="${2:-$prefix-firefox}"
   docker run -d --name "$browser" --network "$network" --shm-size=512m \
     --env-file "$tmp/browser.env" --env "APP_ARGS=-profile /esr-profile" --mount "type=volume,src=$profile,dst=/esr-profile" \
     --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
-    "$prefix-firefox"
+    "$image"
 }
 start_browser "$volume"
 if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
@@ -234,6 +255,26 @@ PY
   else
     docker exec "$browser" firefox-esr --version
     echo 'PASS: recreated unsigned ESR browser on restored CI volume; independent markers read without reseeding'
+  fi
+  if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+    # Roll back only the recovered copy. Never attach the original snapshot to
+    # the prior image, never alter its extension metadata, and never reseed.
+    test "$(profile_mount)" = "$restored_volume"
+    test "$(docker inspect --format '{{.Image}}' "$browser")" = "$original_image"
+    restored_id=$(docker inspect --format '{{.Id}}' "$browser")
+    candidate_browser_version=$(docker exec "$browser" firefox-esr --version)
+    docker stop --time 30 "$browser" >/dev/null
+    test "$(docker inspect --format '{{.State.Running}}' "$browser")" = false
+    docker rm "$browser" >/dev/null
+    start_browser "$restored_volume" "$prior_image"
+    test "$(docker inspect --format '{{.Id}}' "$browser")" != "$restored_id"
+    test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
+    test "$(profile_mount)" = "$restored_volume"
+    test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$browser")" = "$network"
+    test "$(docker exec "$browser" firefox-esr --version)" = "$candidate_browser_version"
+    printf 'PASS: prior image %s replaces candidate image %s on same restored volume %s\n' "$prior_image" "$original_image" "$restored_volume"
+    docker exec -i "$driver" node - "$prior_version" --after-restart < scripts/esr-smoke.js
+    printf 'PASS: rollback to unsigned ESR extension %s; unchanged named IDs and independent markers without reseeding\n' "$prior_version"
   fi
   # Prove the original stopped source still matches the archived snapshot.
   docker run --rm --network none --user root --entrypoint /bin/sh \
