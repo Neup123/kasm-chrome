@@ -1,7 +1,7 @@
 name: Kasm private ESR integration
 on:
   push:
-    branches: ['test/firefox-esr-private']
+    branches: ['test/firefox-esr-private', 'review/combined-014-disposable-esr']
   pull_request:
     branches: [main]
     paths: ['extension/**', 'driver/**', 'scripts/esr-smoke.js', 'scripts/run-esr-smoke.sh', '.github/workflows/esr-smoke.yml']
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kasm-esr-smoke
+  group: ${{ github.ref == 'refs/heads/review/combined-014-disposable-esr' && 'kasm-esr-combined-014-review' || 'kasm-esr-smoke' }}
   cancel-in-progress: true
 jobs:
   integration:
