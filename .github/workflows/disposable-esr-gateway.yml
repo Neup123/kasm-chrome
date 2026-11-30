@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-graphical-containers' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-graphical-containers-ready' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -224,21 +224,32 @@ jobs:
             const ids=await cmd('containers.list');
             const stores=[];
             for(const [container,color,icon,slot] of [['ChatGPT 1','blue','fingerprint','A'],['ChatGPT 2','orange','briefcase','B']]){
-              let id=ids.find(x=>x.name===container);
+              let id=ids.find(x=>x.name===container), created;
               if(seed){
                 assert.equal(id,undefined,'Fresh identity required');
                 id=await cmd('containers.ensure',{container,color,icon});
-                await cmd('tabs.create',{container,url:fixture+'?slot='+slot,active:true});
+                created=await cmd('tabs.create',{container,url:fixture+'?slot='+slot,active:true});
+                console.log('Created synthetic tab '+JSON.stringify({container,tabId:created.tabId,url:created.url,status:created.status}));
               }
               assert.ok(id);assert.equal(id.color,color);assert.equal(id.icon,icon);stores.push(id.cookieStoreId);
-              const tabs=await cmd('tabs.list',{container});
-              assert.equal(tabs.length,1);const tab=tabs[0];
-              assert.equal(tab.cookieStoreId,id.cookieStoreId);
               const expected=fixture+'?slot='+slot+(!seed&&slot==='B'?'&visual=1':'');
+              let tabs=[];
+              for(let i=0;i<60;i++){
+                tabs=await cmd('tabs.list',{container});
+                if(tabs.length===1&&tabs[0].url===expected&&tabs[0].status==='complete')break;
+                await new Promise(r=>setTimeout(r,500));
+              }
+              assert.equal(tabs.length,1,container+' expected one allowed tab; observed '+JSON.stringify(tabs));
+              const tab=tabs[0];
+              assert.equal(tab.cookieStoreId,id.cookieStoreId);
               assert.equal(tab.url,expected);
+              assert.equal(tab.status,'complete');
+              if(created)assert.equal(tab.tabId,created.tabId);
+              if(seed&&slot==='B')assert.equal(tab.active,true);
+
               let read;
               for(let i=0;i<30;i++){
-                try{read=await cmd('tabs.readText',{container,tabId:tab.tabId});if(read.text.includes('Local storage: '+slot))break;}catch{}
+                try{read=await cmd('tabs.readText',{container,tabId:tab.tabId});if(read.text.includes('Local storage: '+slot)&&(seed||slot==='A'||read.text.includes('Sent placeholder: graphical marker 014')))break;}catch{}
                 await new Promise(r=>setTimeout(r,500));
               }
               assert.ok(read.text.includes('Cookie session: '+slot));
@@ -250,7 +261,7 @@ jobs:
               console.log('PASS '+(seed?'seed':'graphical readback')+' '+JSON.stringify({container,color,icon,cookieStoreId:id.cookieStoreId,tabId:tab.tabId,url:tab.url,slot}));
             }
             assert.notEqual(stores[0],stores[1]);
-          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          })().catch(e=>{console.error(e.stack);process.exitCode=1;});
           JS
           }
           visual_probe seed
