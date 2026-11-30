@@ -139,6 +139,89 @@ def validate(root: Path) -> None:
     require("/etc/firefox/policies/policies.json" in dockerfile, "Firefox policy install path missing")
 
 
+def validate_isolated(root: Path) -> None:
+    """Check isolated source topology, not rendered or deployed resources."""
+    compose = yaml.safe_load((root / "docker-compose.release-acceptance.yml").read_text())
+    services = compose["services"]
+    expected_networks = {
+        "init": set(),
+        "firefox": {"acceptance-private", "acceptance-egress"},
+        "driver": {"acceptance-private"},
+        "gateway": {"acceptance-private", "acceptance-front"},
+        "bootstrap": {"acceptance-private"},
+    }
+    expected_mounts = {
+        "init": {"acceptance-managed:/managed", "acceptance-api:/api", "acceptance-gateway-auth:/auth"},
+        "firefox": {"acceptance-profile:/home/kasm-user", "acceptance-managed:/usr/lib/mozilla/managed-storage:ro"},
+        "driver": {"acceptance-managed:/run/managed:ro", "acceptance-api:/run/secrets:ro"},
+        "gateway": {"acceptance-gateway-auth:/run/gateway-auth:ro"},
+        "bootstrap": {"acceptance-api:/run/secrets:ro"},
+    }
+    expected_builds = {
+        "firefox": "firefox/Dockerfile",
+        "driver": "driver/Dockerfile",
+        "gateway": "firefox/Dockerfile.acceptance-gateway",
+        "bootstrap": "scripts/Dockerfile.acceptance-bootstrap",
+    }
+    require(set(services) == set(expected_networks), "Isolated acceptance service inventory changed")
+    require(compose["volumes"] == {
+        "acceptance-profile": {}, "acceptance-managed": {},
+        "acceptance-api": {}, "acceptance-gateway-auth": {},
+    }, "Isolated volumes must remain project-scoped named volumes")
+    require(compose["networks"] == {
+        "acceptance-private": {"internal": True},
+        "acceptance-egress": {}, "acceptance-front": {},
+    }, "Isolated networks must remain project-scoped with private internal network")
+    require("name" not in compose, "Isolated project name must not be forced by source")
+    for name, service in services.items():
+        require(not service.get("ports"), f"Isolated {name} must not publish host ports")
+        require(not service.get("privileged"), f"Isolated {name} must not be privileged")
+        require("container_name" not in service and "volumes_from" not in service,
+                f"Isolated {name} must not share explicitly named containers or mounts")
+        require(set(service.get("networks", {})) == expected_networks[name],
+                f"Isolated {name} network membership changed")
+        if name == "init":
+            require(service.get("network_mode") == "none", "Isolated init must have no network")
+        else:
+            require("network_mode" not in service, f"Isolated {name} must use declared networks")
+        mounts = service.get("volumes", [])
+        require(isinstance(mounts, list) and all(isinstance(m, str) for m in mounts)
+                and len(mounts) == len(expected_mounts[name]) and set(mounts) == expected_mounts[name],
+                f"Isolated {name} named mount contract changed")
+        if name in expected_builds:
+            require(service.get("build") == {"context": ".", "dockerfile": expected_builds[name]},
+                    f"Isolated {name} build recipe changed")
+        if name != "gateway":
+            require(labels(service).get("traefik.enable") == "false",
+                    f"Isolated {name} must not be routed directly")
+            require("SERVICE_URL_GATEWAY_80" not in service.get("environment", {}),
+                    f"Isolated {name} must not own the gateway route")
+    require(services["driver"]["networks"] == {"acceptance-private": {"aliases": ["driver"]}},
+            "Isolated driver alias changed")
+    require(services["driver"].get("expose") == ["8080"], "Isolated driver internal port changed")
+    require(services["firefox"].get("expose") == ["6901"], "Isolated browser internal port changed")
+    require(set(services["gateway"].get("expose", [])) == {"80", "8081"},
+            "Isolated gateway ports changed")
+    require(services["gateway"].get("environment", {}).get("SERVICE_URL_GATEWAY_80") == "/",
+            "Isolated gateway route declaration changed")
+    require(services["driver"].get("user") == "1000:1000"
+            and services["driver"].get("cap_drop") == ["ALL"]
+            and "no-new-privileges:true" in services["driver"].get("security_opt", []),
+            "Isolated driver privilege contract changed")
+    for name in ("firefox", "driver"):
+        service = services[name]
+        require("entrypoint" not in service and "command" not in service,
+                f"Isolated {name} must inherit image startup")
+        require(service.get("depends_on") == {"init": {"condition": "service_completed_successfully"}},
+                f"Isolated {name} must wait for initialization")
+    require(services["bootstrap"].get("user") == "1000:1000"
+            and services["bootstrap"].get("command") == ["node", "/bootstrap.js"],
+            "Isolated bootstrap execution contract changed")
+    bootstrap_image = (root / "scripts/Dockerfile.acceptance-bootstrap").read_text().splitlines()
+    require("COPY extension/manifest.json /extension-manifest.json" in bootstrap_image,
+            "Isolated bootstrap must receive the reviewed source manifest")
+
+
 def validate_runtime() -> None:
     for name in RUNTIME_NAMES:
         require(bool(os.environ.get(name)), f"Required nonsecret deployment parameter is unset: {name}")
@@ -160,6 +243,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         validate(args.root)
+        validate_isolated(args.root)
         if args.runtime:
             validate_runtime()
     except (CheckError, OSError, KeyError, ValueError, TypeError, yaml.YAMLError) as error:
@@ -169,7 +253,7 @@ def main() -> int:
         else:
             print(f"FAIL: Could not validate deployment source ({type(error).__name__})", file=sys.stderr)
         return 1
-    print("PASS: deployment source controls" + (" and runtime parameter shapes" if args.runtime else ""))
+    print("PASS: deployment source controls (production and isolated)" + (" and production runtime parameter shapes" if args.runtime else ""))
     print("NOT COVERED: Docker execution, live proxy/volume identity, signature trust, Firefox first boot, ChatGPT or rollback")
     return 0
 
