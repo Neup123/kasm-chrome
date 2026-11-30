@@ -1,4 +1,4 @@
-name: Disposable ESR gateway and bootstrap
+name: Disposable ESR gateway and KasmVNC
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-gateway-bootstrap' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-kasmvnc' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -104,3 +104,86 @@ jobs:
           cat "$work/after.json"
           echo 'PASS: actual gateway fixture readback, private route denial, and unchanged identity/tab after repeated bootstrap'
           echo 'PASS: disposable combined 0.1.4 ESR gateway/bootstrap; not deployed acceptance'
+          # Reuse the driver's pinned ws dependency in a separate front-only client.
+          # No API/managed/profile mounts and no published host port.
+          image=$(compose images -q driver)
+          test -n "$image"
+          docker run --rm -i --network "${project}_acceptance-front" \
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC --entrypoint node "$image" - <<'JS'
+          const assert=require('node:assert/strict');
+          const WebSocket=require('ws');
+          const pw=process.env.SERVICE_PASSWORD_ACCEPTANCEVNC;
+          assert.match(pw,/^[a-f0-9]{32}$/);
+          const auth='Basic '+Buffer.from('kasm_user:'+pw).toString('base64');
+          const wrong='Basic '+Buffer.from('kasm_user:incorrect-synthetic').toString('base64');
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          async function get(root,authorization){
+            return fetch(root+'/',{headers:authorization?{Authorization:authorization}:{},redirect:'follow',signal:AbortSignal.timeout(10000)});
+          }
+          function handshake(root,authorization,expected){
+            return new Promise((resolve,reject)=>{
+              const socket=new WebSocket(root.replace('http:','ws:')+'/websockify',['binary'],{
+                headers:authorization?{Authorization:authorization}:{},
+                origin:root,handshakeTimeout:10000,followRedirects:false
+              });
+              let done=false, upgraded=false, bytes=Buffer.alloc(0);
+              const timer=setTimeout(()=>finish(new Error('WebSocket/RFB timeout')),15000);
+              function finish(error){
+                if(done)return; done=true; clearTimeout(timer);
+                socket.terminate();
+                error?reject(error):resolve();
+              }
+              socket.on('unexpected-response',(req,res)=>{
+                const status=res.statusCode, challenge=res.headers['www-authenticate'];
+                res.resume();
+                req.destroy();
+                if(status!==expected || expected===101 || !/^Basic /i.test(challenge||'')){
+                  finish(new Error('unexpected WebSocket HTTP '+status+' expected '+expected));return;
+                }
+                console.log('PASS '+root+' WebSocket rejected HTTP '+status);
+                finish();
+              });
+              socket.on('upgrade',res=>{upgraded=res.statusCode===101;});
+              socket.on('message',(data,binary)=>{
+                try{
+                  assert.equal(expected,101);assert.equal(upgraded,true);
+                  assert.equal(socket.protocol,'binary');assert.equal(binary,true);
+                  bytes=Buffer.concat([bytes,Buffer.from(data)]);
+                  if(bytes.length<12)return;
+                  const greeting=bytes.subarray(0,12).toString('ascii');
+                  assert.match(greeting,/^RFB \d{3}\.\d{3}\n$/);
+                  console.log('PASS '+root+' WebSocket HTTP 101 binary; actual RFB greeting '+JSON.stringify(greeting));
+                  finish();
+                }catch(e){finish(e);}
+              });
+              socket.on('error',finish);
+              socket.on('close',()=>{if(!done)finish(new Error('WebSocket closed before expected evidence'));});
+            });
+          }
+          (async()=>{
+            for(const root of ['http://gateway','http://gateway:8081']){
+              for(const credential of [undefined,wrong]){
+                const r=await get(root,credential);
+                assert.equal(r.status,401);
+                assert.match(r.headers.get('www-authenticate')||'',/^Basic /i);
+                await r.arrayBuffer();
+              }
+              let page;
+              for(let i=0;i<20;i++){
+                try{page=await get(root,auth);}catch(e){if(i===19)throw e;await sleep(1000);continue;}
+                if(![502,503,504].includes(page.status))break;
+                await page.arrayBuffer();await sleep(1000);
+              }
+              assert.equal(page.status,200);
+              assert.equal(new URL(page.url).origin,new URL(root).origin);
+              assert.match(page.headers.get('content-type')||'',/text\/html/i);
+              const html=await page.text();
+              assert.match(html,/KasmVNC|noVNC/i);
+              console.log('PASS '+root+' browser UI HTTP 200; missing/wrong Basic HTTP 401');
+              await handshake(root,undefined,401);
+              await handshake(root,wrong,401);
+              await handshake(root,auth,101);
+            }
+            console.log('PASS: both gateway listeners authenticated KasmVNC UI and actual RFB WebSocket; no desktop interaction');
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
