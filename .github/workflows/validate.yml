@@ -31,3 +31,19 @@ jobs:
           path: artifacts/kasm-agent-unsigned.xpi
           if-no-files-found: error
 
+  # Synthetic runtime only; never use the deployed channel or signed Release path.
+  disposable-esr:
+    if: github.event_name == 'pull_request' && github.base_ref == 'test/release-0.1.2-coolify-acceptance' && github.head_ref == 'review/combined-014-esr-recovery' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: kasm-esr-combined-014-recovery
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: bash scripts/run-esr-smoke.sh
+        env:
+          SIGNED_RELEASE_SMOKE: '0'
+          ESR_BACKUP_SMOKE: '1'
