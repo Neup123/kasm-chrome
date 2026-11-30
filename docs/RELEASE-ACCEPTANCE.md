@@ -29,3 +29,25 @@ network, route, or credential. No automatic Coolify deployment is configured.
   evidence. Actual ChatGPT acceptance cannot be inferred from bootstrap.
 
 Gateway configuration and bootstrap script are copied into their own images, not mounted from the host. This avoids Coolify/WSL Docker Desktop file-bind type mismatches. Only application-scoped named volumes remain.
+
+## Repository validation and expected release version
+
+The existing `npm run check:compose` command now checks both production
+and isolated source topology, and runs isolated source regression tests.
+No runtime Compose rendering, network connection or credential retrieval
+is involved. The isolated check covers declared service inventory, named
+mounts and modes, network membership, host-port exclusion, direct-routing
+labels, selected privilege/startup constraints and bootstrap build inputs.
+It does not prove Docker execution, live resource identity, proxy/TLS
+behavior, secret injection or Firefox installation. The existing disposable
+rendered topology and signed smoke remain separate evidence.
+
+The bootstrap image copies the reviewed extension manifest at build time.
+Both ready-status and authenticated base checks compare against its
+version, not a hardcoded release or a peer-supplied expectation. The
+existing Firefox image verifier still requires a source-matching signed
+package; manifest-derived readiness is not signature verification.
+Rebuild both images from the same reviewed signed source when a future
+deployment is separately authorized. No new environment setting or
+credential is required. Existing tabs remain untouched by the bootstrap.
+No signing, live acceptance or deployment is authorized by this change.
