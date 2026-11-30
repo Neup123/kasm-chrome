@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-activation-native-diagnostic' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-explicit-native-activation' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -52,26 +52,6 @@ jobs:
           cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$work"; }
           trap cleanup EXIT
           compose config --quiet
-          # Install the maintained browser test client at build time only.
-          docker build -t "$project-playwright" - <<'DOCKER'
-          FROM python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-          ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
-          RUN set -eu; \
-              pip install --no-cache-dir playwright==1.56.0; \
-              useradd --create-home --uid 1000 pwuser; \
-              if python -m playwright install --with-deps chromium; then \
-                chmod -R a+rX /opt/pw-browsers; \
-                echo bundled >/opt/browser-source; \
-              else \
-                apt-get update; \
-                apt-get install -y --no-install-recommends chromium; \
-                test -x /usr/bin/chromium; \
-                echo system >/opt/browser-source; \
-              fi; \
-              test -s /opt/browser-source; \
-              apt-get update; apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
-              rm -rf /var/lib/apt/lists/*
-          DOCKER
           # Disposable source instrumentation only; do not ship this XPI.
           python3 - <<'PY'
           from pathlib import Path
@@ -102,6 +82,14 @@ jobs:
             const native = await browser.tabs.get(tab.id);
             result.ciCreate = {requested: request.active, createActive: tab.active,
               getActive: native.active, windowId: native.windowId};
+            if (request.active === true) {
+              // Explicit native selection of the exact newly created synthetic tab.
+              // Do not assume creation-time activation, and do not touch any other tab.
+              requireLive(request, isCurrent);
+              const updated = await browser.tabs.update(tab.id, {active: true});
+              result.ciUpdate = {tabId: updated.id, active: updated.active,
+                windowId: updated.windowId, cookieStoreId: updated.cookieStoreId};
+            }
           }
           return result;'''
           assert s.count(old)==1
@@ -264,7 +252,11 @@ jobs:
                 assert.equal(id,undefined,'Fresh identity required');
                 id=await cmd('containers.ensure',{container,color,icon});
                 created=await cmd('tabs.create',{container,url:fixture+'?slot='+slot,active:true});
-                console.log('Created synthetic tab '+JSON.stringify({container,tabId:created.tabId,url:created.url,status:created.status,active:created.active,ciCreate:created.ciCreate}));
+                console.log('Created synthetic tab '+JSON.stringify({container,tabId:created.tabId,url:created.url,status:created.status,active:created.active,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate}));
+                assert.ok(created.ciUpdate,'explicit native update missing');
+                assert.equal(created.ciUpdate.tabId,created.tabId);
+                assert.equal(created.ciUpdate.cookieStoreId,id.cookieStoreId);
+                assert.equal(created.ciUpdate.windowId,created.ciCreate.windowId);
               }
               assert.ok(id);assert.equal(id.color,color);assert.equal(id.icon,icon);stores.push(id.cookieStoreId);
               const expected=fixture+'?slot='+slot+(!seed&&slot==='B'?'&visual=1':'');
@@ -273,7 +265,7 @@ jobs:
                 tabs=await cmd('tabs.list',{container});
                 if(tabs.length===1&&tabs[0].url===expected&&tabs[0].status==='complete'&&
                    tabs[0].cookieStoreId===id.cookieStoreId&&(!created||tabs[0].tabId===created.tabId)&&
-                   (!(seed&&slot==='B')||tabs[0].active===true))break;
+                   (!seed||(tabs[0].active===true&&tabs[0].ciNative?.getActive===true&&tabs[0].ciNative?.queryActive===true&&tabs[0].ciNative?.selectedIds?.length===1&&tabs[0].ciNative.selectedIds[0]===created.tabId)))break;
                 await new Promise(r=>setTimeout(r,500));
               }
               assert.equal(tabs.length,1,container+' expected one allowed tab; observed '+JSON.stringify(tabs));
@@ -283,7 +275,15 @@ jobs:
               assert.equal(tab.status,'complete');
               if(created)assert.equal(tab.tabId,created.tabId);
               if(seed) { assert.ok(tab.ciNative,'native diagnostic missing'); console.log('NATIVE '+JSON.stringify({container,tab})); }
-              if(seed&&slot==='B')assert.equal(tab.active,true,container+' expected active tab after bounded readiness; observed '+JSON.stringify(tab));
+              if(seed){
+                assert.equal(tab.active,true,container+' explicit update did not select tab; observed '+JSON.stringify(tab));
+                assert.equal(tab.ciNative.getActive,true);
+                assert.equal(tab.ciNative.queryActive,true);
+                assert.equal(tab.ciNative.windowId,created.ciUpdate.windowId);
+                assert.equal(tab.ciNative.windowFocused,true);
+                assert.deepEqual(tab.ciNative.selectedIds,[created.tabId]);
+                console.log('PASS explicit native activation '+JSON.stringify({container,tabId:tab.tabId,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate,ciNative:tab.ciNative}));
+              }
 
               let read;
               for(let i=0;i<30;i++){
@@ -302,10 +302,30 @@ jobs:
           })().catch(e=>{console.error(e.stack);process.exitCode=1;});
           JS
           }
-          # Capture X11 evidence even when the activation assertion fails.
+          # Capture X11 evidence even when explicit native selection fails.
           if visual_probe seed; then seed_rc=0; else seed_rc=$?; fi
           compose exec -T firefox sh -c 'printf "DISPLAY=%s\\n" "$DISPLAY"; xprop -root _NET_ACTIVE_WINDOW _NET_CLIENT_LIST; xwininfo -root -tree | grep -i firefox || true; for pid in $(pgrep -x firefox-esr || true); do if tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq /esr-profile; then printf "ESR profile argument found on pid %s\\n" "$pid"; fi; done' || echo 'X11 diagnostic command failed'
           test "$seed_rc" -eq 0
+          # Install the maintained browser test client at build time only.
+          docker build -t "$project-playwright" - <<'DOCKER'
+          FROM python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+          ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+          RUN set -eu; \
+              pip install --no-cache-dir playwright==1.56.0; \
+              useradd --create-home --uid 1000 pwuser; \
+              if python -m playwright install --with-deps chromium; then \
+                chmod -R a+rX /opt/pw-browsers; \
+                echo bundled >/opt/browser-source; \
+              else \
+                apt-get update; \
+                apt-get install -y --no-install-recommends chromium; \
+                test -x /usr/bin/chromium; \
+                echo system >/opt/browser-source; \
+              fi; \
+              test -s /opt/browser-source; \
+              apt-get update; apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
+              rm -rf /var/lib/apt/lists/*
+          DOCKER
           mkdir -p "$RUNNER_TEMP/kasm-visual-evidence"
           chmod 0777 "$RUNNER_TEMP/kasm-visual-evidence"
           # The actual served Kasm/noVNC client, not a second RFB implementation.
