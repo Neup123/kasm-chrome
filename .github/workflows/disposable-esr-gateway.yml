@@ -1,0 +1,274 @@
+name: Disposable ESR gateway and KasmVNC framebuffer
+on:
+  pull_request:
+    branches: [test/release-0.1.2-coolify-acceptance]
+permissions:
+  contents: read
+jobs:
+  gateway-bootstrap:
+    if: github.head_ref == 'review/combined-014-esr-framebuffer-client-install' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Run existing acceptance services with disposable unsigned ESR
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -m pip install 'PyYAML==6.0.3'
+          work=$(mktemp -d)
+          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export SERVICE_HEX_64_ACCEPTANCEAPI=$(openssl rand -hex 32)
+          export SERVICE_PASSWORD_ACCEPTANCEVNC=$(openssl rand -hex 16)
+          export ACCEPTANCE_CI_FIXTURE=1
+          # Never print resolved Compose configuration or credential values.
+          python3 - "$work/compose.json" <<'PY'
+          import json, pathlib, sys, yaml
+          source = yaml.safe_load(pathlib.Path('docker-compose.release-acceptance.yml').read_text())
+          assert set(source['services']) == {'init','firefox','driver','gateway','bootstrap'}
+          assert json.loads(pathlib.Path('extension/manifest.json').read_text())['version'] == '0.1.4'
+          browser = source['services']['firefox']
+          assert browser['build']['dockerfile'] == 'firefox/Dockerfile'
+          browser['build']['dockerfile'] = 'firefox/Dockerfile.esr'
+          assert browser['volumes'].count('acceptance-profile:/home/kasm-user') == 1
+          browser['volumes'] = [v.replace('acceptance-profile:/home/kasm-user','acceptance-profile:/esr-profile') for v in browser['volumes']]
+          # No runtime egress or host routes, including the normally external-facing networks.
+          for network in source['networks'].values():
+              network['internal'] = True
+          for service in source['services'].values():
+              assert not service.get('ports') and not service.get('container_name')
+          for category in ('networks','volumes'):
+              assert all(not x.get('external') and not x.get('name') for x in source[category].values())
+          assert source['services']['gateway']['build']['dockerfile'] == 'firefox/Dockerfile.acceptance-gateway'
+          assert source['services']['bootstrap']['build']['dockerfile'] == 'scripts/Dockerfile.acceptance-bootstrap'
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(source))
+          print('PASS: existing five-service Compose derived; only ESR recipe/profile and internal networks changed')
+          PY
+          compose() { docker compose --project-directory "$GITHUB_WORKSPACE" -p "$project" -f "$work/compose.json" "$@"; }
+          cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$work"; }
+          trap cleanup EXIT
+          compose config --quiet
+          compose build firefox driver gateway bootstrap
+          # Install the maintained browser test client at build time only.
+          docker build -t "$project-playwright" - <<'DOCKER'
+          FROM python:3.12-bookworm
+          ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+          RUN pip install --no-cache-dir playwright==1.56.1 \
+              && useradd --create-home --uid 1000 pwuser \
+              && if python -m playwright install --with-deps chromium; then \
+                   echo 'bundled' >/opt/browser-source; \
+                 else \
+                   apt-get update && apt-get install -y --no-install-recommends chromium \
+                   && echo 'system' >/opt/browser-source; \
+                 fi \
+              && test -s /opt/browser-source \
+              && chmod -R a+rX /opt/pw-browsers 2>/dev/null || test "$(cat /opt/browser-source)" = system
+          DOCKER
+          compose up -d --no-build init firefox driver gateway
+          compose exec -T gateway nginx -v
+          compose exec -T firefox firefox-esr --version
+          # Actual init writes fresh synthetic credentials; actual bootstrap uses the gateway.
+          compose run -T --rm --no-deps bootstrap | tee "$work/first.log"
+          grep -F 'PASS: gateway browser and driver reject unauthenticated access; authenticated 0.1.4 bridge ready' "$work/first.log"
+          grep -F 'PASS: created fresh acceptance tab' "$work/first.log" | grep -F '"fixture":true'
+          probe() {
+            compose run -T --rm --no-deps bootstrap node - <<'JS'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          const root='http://gateway:8081';
+          const base=root+'/agent-driver/v1';
+          const container='Kasm Release Acceptance';
+          const fixture='http://driver:8080/fixtures/session';
+          async function cmd(cmd, fields={}){
+            const r=await fetch(base+'/commands',{method:'POST',headers:{'X-API-Key':key,'Content-Type':'application/json'},body:JSON.stringify({cmd,...fields}),signal:AbortSignal.timeout(10000)});
+            assert.equal(r.status,200); const j=await r.json(); assert.equal(j.ok,true); return j.result;
+          }
+          (async()=>{
+            const ids=await cmd('containers.list');
+            const identity=ids.find(x=>x.name===container);
+            assert.ok(identity);
+            const tabs=await cmd('tabs.list',{container});
+            assert.equal(tabs.length,1);
+            const tab=tabs[0];
+            assert.equal(tab.cookieStoreId,identity.cookieStoreId);
+            assert.equal(tab.url,fixture);
+            let found=false;
+            for(let i=0;i<30;i++){
+              try { const r=await cmd('tabs.readText',{container,tabId:tab.tabId}); if(r.text.includes('This page uses placeholder data only.')){found=true;break;} }catch{}
+              await new Promise(r=>setTimeout(r,1000));
+            }
+            assert.ok(found,'Fixture content not readable through gateway');
+            for(const path of ['/ws','/fixtures/session','/healthz']){
+              const r=await fetch(root+path,{headers:{'X-API-Key':key},redirect:'manual'});
+              assert.equal(r.status,401);
+            }
+            console.log(JSON.stringify({cookieStoreId:identity.cookieStoreId,tabId:tab.tabId,url:tab.url}));
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          }
+          probe > "$work/before.json"
+          compose run -T --rm --no-deps bootstrap | tee "$work/second.log"
+          grep -F 'Acceptance container already has tabs; no existing tab touched' "$work/second.log"
+          probe > "$work/after.json"
+          cmp "$work/before.json" "$work/after.json"
+          cat "$work/after.json"
+          echo 'PASS: actual gateway fixture readback, private route denial, and unchanged identity/tab after repeated bootstrap'
+          echo 'PASS: disposable combined 0.1.4 ESR gateway/bootstrap; not deployed acceptance'
+          # Reuse the driver's pinned ws dependency in a separate front-only client.
+          # No API/managed/profile mounts and no published host port.
+          image=$(compose images -q driver)
+          test -n "$image"
+          docker run --rm -i --network "${project}_acceptance-front" \
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC --entrypoint node "$image" - <<'JS'
+          const assert=require('node:assert/strict');
+          const WebSocket=require('ws');
+          const pw=process.env.SERVICE_PASSWORD_ACCEPTANCEVNC;
+          assert.match(pw,/^[a-f0-9]{32}$/);
+          const auth='Basic '+Buffer.from('kasm_user:'+pw).toString('base64');
+          const wrong='Basic '+Buffer.from('kasm_user:incorrect-synthetic').toString('base64');
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          async function get(root,authorization){
+            return fetch(root+'/',{headers:authorization?{Authorization:authorization}:{},redirect:'follow',signal:AbortSignal.timeout(10000)});
+          }
+          function handshake(root,authorization,expected){
+            return new Promise((resolve,reject)=>{
+              const socket=new WebSocket(root.replace('http:','ws:')+'/websockify',['binary'],{
+                headers:authorization?{Authorization:authorization}:{},
+                origin:root,handshakeTimeout:10000,followRedirects:false
+              });
+              let done=false, upgraded=false, bytes=Buffer.alloc(0);
+              const timer=setTimeout(()=>finish(new Error('WebSocket/RFB timeout')),15000);
+              function finish(error){
+                if(done)return; done=true; clearTimeout(timer);
+                socket.terminate();
+                error?reject(error):resolve();
+              }
+              socket.on('unexpected-response',(req,res)=>{
+                const status=res.statusCode, challenge=res.headers['www-authenticate'];
+                res.resume();
+                req.destroy();
+                if(status!==expected || expected===101 || !/^Basic /i.test(challenge||'')){
+                  finish(new Error('unexpected WebSocket HTTP '+status+' expected '+expected));return;
+                }
+                console.log('PASS '+root+' WebSocket rejected HTTP '+status);
+                finish();
+              });
+              socket.on('upgrade',res=>{upgraded=res.statusCode===101;});
+              socket.on('message',(data,binary)=>{
+                try{
+                  assert.equal(expected,101);assert.equal(upgraded,true);
+                  assert.equal(socket.protocol,'binary');assert.equal(binary,true);
+                  bytes=Buffer.concat([bytes,Buffer.from(data)]);
+                  if(bytes.length<12)return;
+                  const greeting=bytes.subarray(0,12).toString('ascii');
+                  assert.match(greeting,/^RFB \d{3}\.\d{3}\n$/);
+                  console.log('PASS '+root+' WebSocket HTTP 101 binary; actual RFB greeting '+JSON.stringify(greeting));
+                  finish();
+                }catch(e){finish(e);}
+              });
+              socket.on('error',finish);
+              socket.on('close',()=>{if(!done)finish(new Error('WebSocket closed before expected evidence'));});
+            });
+          }
+          (async()=>{
+            for(const root of ['http://gateway','http://gateway:8081']){
+              for(const credential of [undefined,wrong]){
+                const r=await get(root,credential);
+                assert.equal(r.status,401);
+                assert.match(r.headers.get('www-authenticate')||'',/^Basic /i);
+                await r.arrayBuffer();
+              }
+              let page;
+              for(let i=0;i<20;i++){
+                try{page=await get(root,auth);}catch(e){if(i===19)throw e;await sleep(1000);continue;}
+                if(![502,503,504].includes(page.status))break;
+                await page.arrayBuffer();await sleep(1000);
+              }
+              assert.equal(page.status,200);
+              assert.equal(new URL(page.url).origin,new URL(root).origin);
+              assert.match(page.headers.get('content-type')||'',/text\/html/i);
+              const html=await page.text();
+              assert.match(html,/KasmVNC|noVNC/i);
+              console.log('PASS '+root+' browser UI HTTP 200; missing/wrong Basic HTTP 401');
+              await handshake(root,undefined,401);
+              await handshake(root,wrong,401);
+              await handshake(root,auth,101);
+            }
+            console.log('PASS: both gateway listeners authenticated KasmVNC UI and actual RFB WebSocket; no desktop interaction');
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          # The actual served Kasm/noVNC client, not a second RFB implementation.
+          docker run --rm -i --init --user pwuser --cap-drop ALL \
+            --security-opt no-new-privileges --shm-size=512m \
+            --network "${project}_acceptance-front" \
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          pw = os.environ['SERVICE_PASSWORD_ACCEPTANCEVNC']
+          # CI-only HTTP origins emulate secure-context browser APIs; no external TLS claim.
+          origins = ['http://gateway', 'http://gateway:8081']
+          with sync_playwright() as p:
+              source = Path('/opt/browser-source').read_text().strip()
+              assert source in ('bundled', 'system')
+              print('Browser installation source: ' + source, flush=True)
+              browser = p.chromium.launch(executable_path='/usr/bin/chromium' if source == 'system' else None, args=[
+                  '--unsafely-treat-insecure-origin-as-secure=' + ','.join(origins)])
+              print('Chromium ' + browser.version, flush=True)
+              for root in origins:
+                  context = browser.new_context(
+                      http_credentials={'username':'kasm_user','password':pw,'origin':root},
+                      viewport={'width':1280,'height':800})
+                  page = context.new_page()
+                  sockets = []
+                  page.on('websocket', lambda ws: sockets.append(ws.url))
+                  response = page.goto(root + '/?autoconnect=1&encrypt=0&video_rendering_mode=canvas2d',
+                                       wait_until='domcontentloaded', timeout=30000)
+                  assert response.status == 200
+                  try:
+                      page.wait_for_function(
+                          "() => document.documentElement.classList.contains('noVNC_connected')",
+                          timeout=60000)
+                      sample = page.wait_for_function("""() => {
+                          const c = document.querySelector('#noVNC_container canvas');
+                          if (!c || c.width < 320 || c.height < 200) return false;
+                          const ctx = c.getContext('2d');
+                          if (!ctx) return false;
+                          const data = ctx.getImageData(0,0,c.width,c.height).data;
+                          const colors = new Set();
+                          let opaque = 0, count = 0;
+                          for (let i=0; i<data.length; i+=64) {
+                              count++;
+                              if(data[i+3]===255) {
+                                  opaque++;
+                                  colors.add((data[i]<<16)|(data[i+1]<<8)|data[i+2]);
+                              }
+                          }
+                          if (opaque < count*0.9 || colors.size < 32) return false;
+                          return {width:c.width,height:c.height,opaqueSamples:opaque,
+                                  samples:count,distinctColors:colors.size};
+                      }""", timeout=60000).json_value()
+                      assert any(u == root.replace('http:', 'ws:') + '/websockify' for u in sockets), 'Expected gateway WebSocket absent'
+                      png = page.locator('#noVNC_container canvas').first.screenshot(timeout=10000)
+                      assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png)>1024
+                      assert page.evaluate("document.documentElement.classList.contains('noVNC_connected')")
+                      print('PASS ' + root + ' actual noVNC connected; framebuffer ' +
+                            json.dumps(sample) + '; canvas PNG bytes=' + str(len(png)) +
+                            ' sha256=' + hashlib.sha256(png).hexdigest(), flush=True)
+                  except Exception:
+                      # Only bounded, non-secret diagnostics; no page dump or credential values.
+                      print('FAIL ' + root + ' connected=' + str(page.evaluate(
+                          "document.documentElement.classList.contains('noVNC_connected')")) +
+                          ' canvas_count=' + str(page.locator('#noVNC_container canvas').count()) +
+                          ' websocket_count=' + str(len(sockets)), flush=True)
+                      raise
+                  finally:
+                      context.close()
+              browser.close()
+          print('PASS: both gateway listeners completed actual noVNC RFB session and rendered desktop framebuffer', flush=True)
+          PY
