@@ -53,8 +53,27 @@ async function main(){
     console.log('PASS: same named container identities after restart');
     const tabs=await command('tabs.create',{container:a.name,url:fixture});
     const tabsB=await command('tabs.create',{container:b.name,url:fixture});
-    assert.match(await read(a.name,tabs.tabId,'Local storage: A'),/Cookie session: A/);
-    assert.match(await read(b.name,tabsB.tabId,'Local storage: B'),/Cookie session: B/);
+    if(process.argv.includes('--diagnostic')){
+      let failed=false;
+      for(const [container,tabId,slot] of [[a.name,tabs.tabId,'A'],[b.name,tabsB.tabId,'B']]){
+        try {
+          assert.match(await read(container,tabId,'Local storage: '+slot),new RegExp('Cookie session: '+slot));
+          console.log('MARKER_RESULT '+slot+' PASS');
+        } catch {
+          failed=true;
+          try {
+            const r=await command('tabs.readText',{container,tabId});
+            const storage=/Local storage: (A|B|unset|pending)\b/.exec(r.text)?.[1]||'other';
+            const cookie=/Cookie session: (A|B|unset)\b/.exec(r.text)?.[1]||'other';
+            console.log('MARKER_RESULT '+slot+' FAIL '+JSON.stringify({storage,cookie}));
+          } catch { console.log('MARKER_RESULT '+slot+' FAIL readText unavailable'); }
+        }
+      }
+      assert.equal(failed,false,'Independent marker readback failed');
+    } else {
+      assert.match(await read(a.name,tabs.tabId,'Local storage: A'),/Cookie session: A/);
+      assert.match(await read(b.name,tabsB.tabId,'Local storage: B'),/Cookie session: B/);
+    }
     console.log('PASS: persistent isolation after restart');
     return;
   }

@@ -90,6 +90,31 @@ start_browser() {
     --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
     "$image"
 }
+wait_profile_writes() {
+docker exec -i "$browser" python3 - <<'PY'
+import pathlib, os, time
+root=pathlib.Path('/esr-profile')
+assert os.path.ismount(root), 'CI profile is not a mount'
+# Wait for Firefox background writes; no production data in this profile.
+deadline=time.monotonic()+45
+while time.monotonic()<deadline:
+    if (root/'containers.json').is_file() and (root/'cookies.sqlite').is_file():
+        break
+    time.sleep(1)
+else:
+    print('Profile diagnostic: expected files missing from mounted path')
+    for base in [root, pathlib.Path('/home/kasm-user/.mozilla/firefox'), pathlib.Path('/home/kasm-user/.config/mozilla/firefox')]:
+        if base.exists():
+            print(str(base), sorted(str(p.relative_to(base)) for p in base.rglob('containers.json')))
+    raise SystemExit('Firefox did not write its profile into the intended volume')
+print('PASS: actual Firefox profile files exist in the isolated mounted volume')
+print('Profile diagnostic: local storage DB paths:', sorted(str(p.relative_to(root)) for p in root.rglob('data.sqlite')))
+time.sleep(15)
+PY
+}
+profile_mount() {
+  docker inspect --format '{{range .Mounts}}{{if eq .Destination "/esr-profile"}}{{.Name}}{{end}}{{end}}' "$browser"
+}
 # Shared stopped-profile archive and restore operations. No profile metadata edits.
 archive_profile() {
   local source="$1" backup_dir="$2"
@@ -152,18 +177,93 @@ const fs=require('node:fs');
 })();
 JS
 }
-if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
-  start_browser "$volume" "$prior_image"
-  test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
-  test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/esr-profile"}}{{.Name}}{{end}}{{end}}' "$browser")" = "$volume"
-  docker exec -i "$driver" node - "$prior_version" < scripts/esr-smoke.js
-  diagnose_rollback
+# The controlled rollback path is independent of the existing same-image smoke.
+# Each readback retains strict assertions; failed stages do not suppress recovery.
+stop_browser() {
   docker stop --time 30 "$browser" >/dev/null
   test "$(docker inspect --format '{{.State.Running}}' "$browser")" = false
   docker rm "$browser" >/dev/null
+}
+readback_stage() {
+  local label="$1" expected="$2" rc
+  if docker exec -i "$driver" node - "$expected" --after-restart --diagnostic < scripts/esr-smoke.js; then
+    echo "$label PASS"
+    return 0
+  else
+    rc=$?
+    echo "$label FAIL exit=$rc"
+    return "$rc"
+  fi
+}
+if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+  candidate_image=$(docker image inspect --format '{{.Id}}' "$prefix-firefox")
+  start_browser "$volume" "$prior_image"
+  test "$(profile_mount)" = "$volume"
+  test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
+  prior_browser_version=$(docker exec "$browser" firefox-esr --version)
+  docker exec -i "$driver" node - "$prior_version" < scripts/esr-smoke.js
+  echo 'DIAGNOSTIC_STAGE baseline'
+  diagnose_rollback
+  wait_profile_writes
+  before=$(docker inspect --format '{{.State.StartedAt}}' "$browser")
+  docker restart --time 30 "$browser"
+  test "$(docker inspect --format '{{.State.StartedAt}}' "$browser")" != "$before"
+  test "$(profile_mount)" = "$volume"
+  failed=0
+  readback_stage PRIOR_RESTART_RESULT "$prior_version" || failed=1
+  wait_profile_writes
+  stop_browser
   preupgrade_backup="$tmp/preupgrade-backup"
   archive_profile "$volume" "$preupgrade_backup"
-  echo "PASS: pre-upgrade $prior_version profile snapshot captured before starting candidate"
+  restored_volume="$prefix-restored-profile"
+  test "$restored_volume" != "$volume"
+  restore_profile "$restored_volume" "$preupgrade_backup"
+  start_browser "$restored_volume" "$prior_image"
+  test "$(profile_mount)" = "$restored_volume"
+  test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
+  readback_stage PRIOR_RESTORE_RESULT "$prior_version" || failed=1
+  echo 'DIAGNOSTIC_STAGE prior_restore'
+  diagnose_rollback
+  stop_browser
+  start_browser "$restored_volume" "$candidate_image"
+  test "$(profile_mount)" = "$restored_volume"
+  test "$(docker inspect --format '{{.Image}}' "$browser")" = "$candidate_image"
+  test "$(docker exec "$browser" firefox-esr --version)" = "$prior_browser_version"
+  readback_stage UPGRADE_RESULT "$version" || failed=1
+  echo 'DIAGNOSTIC_STAGE upgrade'
+  diagnose_rollback
+  stop_browser
+  start_browser "$restored_volume" "$prior_image"
+  test "$(profile_mount)" = "$restored_volume"
+  test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
+  # Direct downgrade is a diagnostic outcome, not the snapshot recovery gate.
+  readback_stage DIRECT_ROLLBACK_RESULT "$prior_version" || true
+  echo 'DIAGNOSTIC_STAGE direct_downgrade'
+  diagnose_rollback
+  stop_browser
+  preupgrade_restored="$prefix-preupgrade-restored"
+  test "$preupgrade_restored" != "$volume"
+  test "$preupgrade_restored" != "$restored_volume"
+  restore_profile "$preupgrade_restored" "$preupgrade_backup"
+  start_browser "$preupgrade_restored" "$prior_image"
+  test "$(profile_mount)" = "$preupgrade_restored"
+  test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
+  test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$browser")" = "$network"
+  test "$(docker exec "$browser" firefox-esr --version)" = "$prior_browser_version"
+  readback_stage SNAPSHOT_ROLLBACK_RESULT "$prior_version" || failed=1
+  echo 'DIAGNOSTIC_STAGE snapshot_rollback'
+  diagnose_rollback
+  docker volume inspect "$restored_volume" >/dev/null
+  docker volume inspect "$volume" >/dev/null
+  docker run --rm --network none --user root --entrypoint /bin/sh \
+    --mount "type=volume,src=$volume,dst=/source,readonly" \
+    --mount "type=bind,src=$preupgrade_backup,dst=/archive,readonly" "$prefix-firefox" -ec '
+      cd /archive
+      sha256sum -c profile.sha256
+      tar -C /source -dpf /archive/profile.tar
+    '
+  echo 'PASS: original pre-upgrade source volume retained and archive comparison unchanged'
+  exit "$failed"
 fi
 start_browser "$volume"
 if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
@@ -194,18 +294,10 @@ PY
   mode=(--signed-release)
 else
   docker exec "$browser" firefox-esr --version
-  if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
-    docker exec -i "$driver" node - "$version" --after-restart < scripts/esr-smoke.js
-    echo "PASS: upgrade to $version with unchanged identities and markers without reseeding"
-  else
-    docker exec -i "$driver" node - "$version" < scripts/esr-smoke.js
-  fi
+  docker exec -i "$driver" node - "$version" < scripts/esr-smoke.js
   mode=()
 fi
 # Check the fresh CI volume identity, not any existing profile or mount.
-profile_mount() {
-  docker inspect --format '{{range .Mounts}}{{if eq .Destination "/esr-profile"}}{{.Name}}{{end}}{{end}}' "$browser"
-}
 test "$(profile_mount)" = "$volume"
 driver_started=$(docker inspect --format '{{.State.StartedAt}}' "$driver")
 docker restart "$driver"
@@ -216,26 +308,7 @@ echo 'PASS: disposable driver restart, reconnection and fixture readback'
 # process uses the intended mounted path, and print only synthetic-test
 # diagnostics. The independent API readback after container restart remains
 # the durability gate, not private SQLite schema/layout assumptions.
-docker exec -i "$browser" python3 - <<'PY'
-import pathlib, os, time
-root=pathlib.Path('/esr-profile')
-assert os.path.ismount(root), 'CI profile is not a mount'
-# Wait for Firefox background writes; no production data in this profile.
-deadline=time.monotonic()+45
-while time.monotonic()<deadline:
-    if (root/'containers.json').is_file() and (root/'cookies.sqlite').is_file():
-        break
-    time.sleep(1)
-else:
-    print('Profile diagnostic: expected files missing from mounted path')
-    for base in [root, pathlib.Path('/home/kasm-user/.mozilla/firefox'), pathlib.Path('/home/kasm-user/.config/mozilla/firefox')]:
-        if base.exists():
-            print(str(base), sorted(str(p.relative_to(base)) for p in base.rglob('containers.json')))
-    raise SystemExit('Firefox did not write its profile into the intended volume')
-print('PASS: actual Firefox profile files exist in the isolated mounted volume')
-print('Profile diagnostic: local storage DB paths:', sorted(str(p.relative_to(root)) for p in root.rglob('data.sqlite')))
-time.sleep(15)
-PY
+wait_profile_writes
 browser_started=$(docker inspect --format '{{.State.StartedAt}}' "$browser")
 docker restart --time 30 "$browser"
 test "$(docker inspect --format '{{.State.StartedAt}}' "$browser")" != "$browser_started"
@@ -303,51 +376,6 @@ PY
   else
     docker exec "$browser" firefox-esr --version
     echo 'PASS: recreated unsigned ESR browser on restored CI volume; independent markers read without reseeding'
-  fi
-  if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
-    # Roll back only the recovered copy. Never attach the original snapshot to
-    # the prior image, never alter its extension metadata, and never reseed.
-    test "$(profile_mount)" = "$restored_volume"
-    test "$(docker inspect --format '{{.Image}}' "$browser")" = "$original_image"
-    restored_id=$(docker inspect --format '{{.Id}}' "$browser")
-    candidate_browser_version=$(docker exec "$browser" firefox-esr --version)
-    docker stop --time 30 "$browser" >/dev/null
-    test "$(docker inspect --format '{{.State.Running}}' "$browser")" = false
-    docker rm "$browser" >/dev/null
-    start_browser "$restored_volume" "$prior_image"
-    test "$(docker inspect --format '{{.Id}}' "$browser")" != "$restored_id"
-    test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
-    test "$(profile_mount)" = "$restored_volume"
-    test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$browser")" = "$network"
-    test "$(docker exec "$browser" firefox-esr --version)" = "$candidate_browser_version"
-    printf 'PASS: prior image %s replaces candidate image %s on same restored volume %s\n' "$prior_image" "$original_image" "$restored_volume"
-    # Keep the original strict readiness check. Record the direct result separately
-    # and continue to the snapshot recovery even when direct downgrade fails.
-    if docker exec -i "$driver" node - "$prior_version" --after-restart < scripts/esr-smoke.js; then
-      echo 'DIRECT_ROLLBACK_RESULT PASS'
-    else
-      rc=$?
-      echo "DIRECT_ROLLBACK_RESULT FAIL exit=$rc"
-    fi
-    diagnose_rollback
-    docker stop --time 30 "$browser" >/dev/null
-    test "$(docker inspect --format '{{.State.Running}}' "$browser")" = false
-    docker rm "$browser" >/dev/null
-    preupgrade_restored="$prefix-preupgrade-restored"
-    test "$preupgrade_restored" != "$volume"
-    test "$preupgrade_restored" != "$restored_volume"
-    restore_profile "$preupgrade_restored" "$preupgrade_backup"
-    start_browser "$preupgrade_restored" "$prior_image"
-    test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
-    test "$(profile_mount)" = "$preupgrade_restored"
-    test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$browser")" = "$network"
-    test "$(docker exec "$browser" firefox-esr --version)" = "$candidate_browser_version"
-    docker exec -i "$driver" node - "$prior_version" --after-restart < scripts/esr-smoke.js
-    diagnose_rollback
-    docker volume inspect "$restored_volume" >/dev/null
-    docker volume inspect "$volume" >/dev/null
-    echo 'PASS: prior image plus pre-upgrade snapshot; original named IDs and independent markers without reseeding'
-    echo 'SNAPSHOT_ROLLBACK_RESULT PASS'
   fi
   # Prove the original stopped source still matches the archived snapshot.
   docker run --rm --network none --user root --entrypoint /bin/sh \
