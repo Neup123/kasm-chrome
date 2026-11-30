@@ -2,6 +2,27 @@
 set -euo pipefail
 # Only run on a disposable CI Docker host, never the production host.
 : "${CI:?This smoke test is for disposable CI runners only}"
+# Backup/restore is deliberately restricted to fresh GitHub-hosted CI runners.
+if [ "${SIGNED_RELEASE_BACKUP_SMOKE:-0}" = 1 ] || [ "${ESR_BACKUP_SMOKE:-0}" = 1 ]; then
+  test "${GITHUB_ACTIONS:-}" = true
+  test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+  if [ "${SIGNED_RELEASE_BACKUP_SMOKE:-0}" = 1 ]; then
+    test "${ESR_BACKUP_SMOKE:-0}" = 0
+    test "${SIGNED_RELEASE_SMOKE:-0}" = 1
+    test "${SIGNED_RELEASE_RESTART_SMOKE:-0}" = 1
+  else
+    test "${SIGNED_RELEASE_SMOKE:-0}" = 0
+  fi
+fi
+# A rollback rehearsal uses only an ancestor source tree and the disposable copy.
+if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+  test "${ESR_BACKUP_SMOKE:-0}" = 1
+  test "${SIGNED_RELEASE_SMOKE:-0}" = 0
+  test "${GITHUB_ACTIONS:-}" = true
+  test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+  test "$(git rev-parse --verify "${ESR_ROLLBACK_REF}^{commit}")" = "$ESR_ROLLBACK_REF"
+  git merge-base --is-ancestor "$ESR_ROLLBACK_REF" HEAD
+fi
 version=$(python3 -c 'import json; print(json.load(open("extension/manifest.json"))["version"])')
 prefix="kasm-esr-${GITHUB_RUN_ID:-$$}-${GITHUB_RUN_ATTEMPT:-1}"
 network="$prefix-net"
@@ -9,8 +30,12 @@ driver="$prefix-driver"
 browser="$prefix-firefox"
 volume="$prefix-profile"
 tmp=$(mktemp -d)
+restored_volume=
+preupgrade_restored=
 cleanup() {
   docker rm -f "$browser" "$driver" >/dev/null 2>&1 || true
+  if [ -n "$restored_volume" ]; then docker volume rm "$restored_volume" >/dev/null 2>&1 || true; fi
+  if [ -n "$preupgrade_restored" ]; then docker volume rm "$preupgrade_restored" >/dev/null 2>&1 || true; fi
   docker volume rm "$volume" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   sudo rm -rf "$tmp"
@@ -24,6 +49,17 @@ else
   docker build -f firefox/Dockerfile.esr -t "$prefix-firefox" .
 fi
 docker build -f driver/Dockerfile -t "$prefix-driver" .
+if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+  mkdir "$tmp/prior-source"
+  git archive "$ESR_ROLLBACK_REF" | tar -xf - -C "$tmp/prior-source"
+  prior_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$tmp/prior-source/extension/manifest.json")
+  test "$prior_version" != "$version"
+  cmp firefox/Dockerfile.esr "$tmp/prior-source/firefox/Dockerfile.esr"
+  docker build -f "$tmp/prior-source/firefox/Dockerfile.esr" -t "$prefix-prior-firefox" "$tmp/prior-source"
+  prior_image=$(docker image inspect --format '{{.Id}}' "$prefix-prior-firefox")
+  test "$prior_image" != "$(docker image inspect --format '{{.Id}}' "$prefix-firefox")"
+  printf 'PASS: distinct prior ESR image built from %s; extension %s; image %s\n' "$ESR_ROLLBACK_REF" "$prior_version" "$prior_image"
+fi
 # Synthetic credentials are generated on the runner; never print or upload them.
 python3 - "$tmp" <<'PY'
 import json, pathlib, secrets, sys
@@ -46,10 +82,90 @@ docker run -d --name "$driver" --network "$network" --network-alias driver \
   --mount "type=bind,src=$tmp/key,dst=/run/secrets/driver_api_key,readonly" \
   --mount "type=bind,src=$tmp/managed,dst=/run/secrets/driver_managed_storage,readonly" \
   "$prefix-driver"
-docker run -d --name "$browser" --network "$network" --shm-size=512m \
-  --env-file "$tmp/browser.env" --env "APP_ARGS=-profile /esr-profile" --mount "type=volume,src=$volume,dst=/esr-profile" \
-  --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
-  "$prefix-firefox"
+start_browser() {
+  local profile="$1"
+  local image="${2:-$prefix-firefox}"
+  docker run -d --name "$browser" --network "$network" --shm-size=512m \
+    --env-file "$tmp/browser.env" --env "APP_ARGS=-profile /esr-profile" --mount "type=volume,src=$profile,dst=/esr-profile" \
+    --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
+    "$image"
+}
+# Shared stopped-profile archive and restore operations. No profile metadata edits.
+archive_profile() {
+  local source="$1" backup_dir="$2"
+  mkdir -m 700 "$backup_dir"
+  docker run --rm --network none --user root --entrypoint /bin/sh \
+    --mount "type=volume,src=$source,dst=/source,readonly" \
+    --mount "type=bind,src=$backup_dir,dst=/archive" "$prefix-firefox" -ec '
+      umask 077
+      test -s /source/containers.json
+      test -s /source/cookies.sqlite
+      tar -C /source -cpf /archive/profile.tar .
+      test -s /archive/profile.tar
+      cd /archive
+      sha256sum profile.tar > profile.sha256
+      sha256sum -c profile.sha256 >/dev/null
+      tar -tf profile.tar >/dev/null
+    '
+  echo 'PASS: stopped synthetic profile archived from read-only volume; archive checksum verified'
+}
+restore_profile() {
+  local target="$1" backup_dir="$2"
+  if docker volume inspect "$target" >/dev/null 2>&1; then
+    echo 'Restore target already exists; refusing to overwrite'
+    exit 1
+  fi
+  docker volume create "$target" >/dev/null
+  docker run --rm --network none --user root --entrypoint /bin/sh \
+    --mount "type=volume,src=$target,dst=/restore,volume-nocopy" \
+    --mount "type=bind,src=$backup_dir,dst=/archive,readonly" "$prefix-firefox" -ec '
+      test -z "$(ls -A /restore)"
+      cd /archive
+      sha256sum -c profile.sha256 >/dev/null
+      tar --numeric-owner --same-permissions -C /restore -xpf profile.tar
+      test -s /restore/containers.json
+      test -s /restore/cookies.sqlite
+      test "$(stat -c %u /restore)" = 1000
+    '
+  echo 'PASS: checksum-verified archive restored into a separate empty volume'
+}
+# Only allowlisted observations; never print raw addon records or status bodies.
+diagnose_rollback() {
+  docker exec -i "$browser" python3 - <<'PY'
+import json, pathlib
+try:
+    addons=json.loads(pathlib.Path('/esr-profile/extensions.json').read_text())['addons']
+    addon=next((a for a in addons if a['id']=='kasm-agent@chabad.gr'), None)
+    print('ROLLBACK_ADDON '+json.dumps(None if addon is None else {k:addon.get(k) for k in ('version','active','appDisabled','userDisabled','signedState')}))
+except (OSError,ValueError,KeyError):
+    print('ROLLBACK_ADDON unavailable')
+PY
+  docker exec -i "$driver" node - <<'JS'
+const fs=require('node:fs');
+(async()=>{
+  try {
+    const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+    const r=await fetch('http://127.0.0.1:8080/agent-driver/v1/status',{headers:{'X-API-Key':key},signal:AbortSignal.timeout(10000)});
+    const b=(await r.json()).result?.bridge;
+    console.log('ROLLBACK_BRIDGE '+JSON.stringify({httpStatus:r.status,state:b?.state??null,extensionVersion:b?.extensionVersion??null}));
+  } catch { console.log('ROLLBACK_BRIDGE unavailable'); }
+})();
+JS
+}
+if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+  start_browser "$volume" "$prior_image"
+  test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
+  test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/esr-profile"}}{{.Name}}{{end}}{{end}}' "$browser")" = "$volume"
+  docker exec -i "$driver" node - "$prior_version" < scripts/esr-smoke.js
+  diagnose_rollback
+  docker stop --time 30 "$browser" >/dev/null
+  test "$(docker inspect --format '{{.State.Running}}' "$browser")" = false
+  docker rm "$browser" >/dev/null
+  preupgrade_backup="$tmp/preupgrade-backup"
+  archive_profile "$volume" "$preupgrade_backup"
+  echo "PASS: pre-upgrade $prior_version profile snapshot captured before starting candidate"
+fi
+start_browser "$volume"
 if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
   browser_version=$(docker exec "$browser" firefox --version)
   printf '%s\n' "$browser_version"
@@ -72,14 +188,30 @@ for _ in range(45):
 else:
     raise SystemExit('Firefox Release did not report active trusted signed extension')
 PY
-  # Full fixture suite already passed; keep this signature acceptance check bounded.
   echo 'PASS: stock Firefox Release signed policy installation and live bridge'
-  exit 0
+  # Keep the existing signature smoke bounded unless the CI-only restart job opts in.
+  if [ "${SIGNED_RELEASE_RESTART_SMOKE:-0}" != 1 ]; then exit 0; fi
+  mode=(--signed-release)
+else
+  docker exec "$browser" firefox-esr --version
+  if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+    docker exec -i "$driver" node - "$version" --after-restart < scripts/esr-smoke.js
+    echo "PASS: upgrade to $version with unchanged identities and markers without reseeding"
+  else
+    docker exec -i "$driver" node - "$version" < scripts/esr-smoke.js
+  fi
+  mode=()
 fi
-docker exec "$browser" firefox-esr --version
-docker exec -i "$driver" node - "$version" < scripts/esr-smoke.js
+# Check the fresh CI volume identity, not any existing profile or mount.
+profile_mount() {
+  docker inspect --format '{{range .Mounts}}{{if eq .Destination "/esr-profile"}}{{.Name}}{{end}}{{end}}' "$browser"
+}
+test "$(profile_mount)" = "$volume"
+driver_started=$(docker inspect --format '{{.State.StartedAt}}' "$driver")
 docker restart "$driver"
-docker exec -i "$driver" node - "$version" --after-restart < scripts/esr-smoke.js
+test "$(docker inspect --format '{{.State.StartedAt}}' "$driver")" != "$driver_started"
+docker exec -i "$driver" node - "$version" "${mode[@]}" --after-restart < scripts/esr-smoke.js
+echo 'PASS: disposable driver restart, reconnection and fixture readback'
 # Profile layout differs across Firefox versions. Verify the actual running
 # process uses the intended mounted path, and print only synthetic-test
 # diagnostics. The independent API readback after container restart remains
@@ -87,7 +219,7 @@ docker exec -i "$driver" node - "$version" --after-restart < scripts/esr-smoke.j
 docker exec -i "$browser" python3 - <<'PY'
 import pathlib, os, time
 root=pathlib.Path('/esr-profile')
-assert os.path.ismount(root), 'ESR profile is not a mount'
+assert os.path.ismount(root), 'CI profile is not a mount'
 # Wait for Firefox background writes; no production data in this profile.
 deadline=time.monotonic()+45
 while time.monotonic()<deadline:
@@ -104,6 +236,126 @@ print('PASS: actual Firefox profile files exist in the isolated mounted volume')
 print('Profile diagnostic: local storage DB paths:', sorted(str(p.relative_to(root)) for p in root.rglob('data.sqlite')))
 time.sleep(15)
 PY
+browser_started=$(docker inspect --format '{{.State.StartedAt}}' "$browser")
 docker restart --time 30 "$browser"
-docker exec -i "$driver" node - "$version" --after-restart < scripts/esr-smoke.js
-echo 'PASS: Kasm ESR restart, bridge reconnect and isolated fixture persistence'
+test "$(docker inspect --format '{{.State.StartedAt}}' "$browser")" != "$browser_started"
+test "$(profile_mount)" = "$volume"
+docker exec -i "$driver" node - "$version" "${mode[@]}" --after-restart < scripts/esr-smoke.js
+if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
+  docker exec -i "$browser" python3 - "$version" <<'PY'
+import json, pathlib, sys, time
+path = pathlib.Path('/esr-profile/extensions.json')
+for _ in range(45):
+    try:
+        addon=next(a for a in json.loads(path.read_text())['addons'] if a['id']=='kasm-agent@chabad.gr')
+        if addon.get('version') == sys.argv[1] and addon.get('active') is True and addon.get('signedState',-999) >= 2 and not addon.get('appDisabled') and not addon.get('userDisabled'):
+            print('PASS: same active signed version after Firefox restart',json.dumps({k:addon.get(k) for k in ('id','version','active','signedState','appDisabled','userDisabled')}))
+            break
+    except (OSError,ValueError,KeyError,StopIteration):
+        pass
+    time.sleep(1)
+else:
+    raise SystemExit('Firefox Release did not report active trusted signed extension after restart')
+PY
+  echo 'PASS: signed Firefox Release restart, same isolated CI profile and fixture persistence'
+else
+  echo 'PASS: Kasm ESR restart, bridge reconnect and isolated fixture persistence'
+fi
+
+# Reuse the already-seeded synthetic fixture and readback helper; no live profile.
+if [ "${SIGNED_RELEASE_BACKUP_SMOKE:-0}" = 1 ] || [ "${ESR_BACKUP_SMOKE:-0}" = 1 ]; then
+  original_id=$(docker inspect --format '{{.Id}}' "$browser")
+  original_image=$(docker inspect --format '{{.Image}}' "$browser")
+  test "$(profile_mount)" = "$volume"
+  docker stop --time 30 "$browser" >/dev/null
+  test "$(docker inspect --format '{{.State.Running}}' "$browser")" = false
+  docker rm "$browser" >/dev/null
+
+  backup_dir="$tmp/profile-backup"
+  archive_profile "$volume" "$backup_dir"
+  restored_volume="$prefix-restored-profile"
+  test "$restored_volume" != "$volume"
+  restore_profile "$restored_volume" "$backup_dir"
+
+  start_browser "$restored_volume"
+  test "$(docker inspect --format '{{.Id}}' "$browser")" != "$original_id"
+  test "$(docker inspect --format '{{.Image}}' "$browser")" = "$original_image"
+  test "$(profile_mount)" = "$restored_volume"
+  docker volume inspect "$volume" >/dev/null
+  docker exec -i "$driver" node - "$version" "${mode[@]}" --after-restart < scripts/esr-smoke.js
+  if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
+    docker exec -i "$browser" python3 - "$version" <<'PY'
+import json, pathlib, sys, time
+path = pathlib.Path('/esr-profile/extensions.json')
+for _ in range(45):
+    try:
+        addon=next(a for a in json.loads(path.read_text())['addons'] if a['id']=='kasm-agent@chabad.gr')
+        if addon.get('version') == sys.argv[1] and addon.get('active') is True and addon.get('signedState',-999) >= 2 and not addon.get('appDisabled') and not addon.get('userDisabled'):
+            print('PASS: restored profile reports active signed extension',json.dumps({k:addon.get(k) for k in ('id','version','active','signedState','appDisabled','userDisabled')}))
+            break
+    except (OSError,ValueError,KeyError,StopIteration):
+        pass
+    time.sleep(1)
+else:
+    raise SystemExit('Restored Firefox profile did not report active trusted signed extension')
+PY
+    echo 'PASS: recreated signed browser on restored CI volume; original volume retained; independent markers read without reseeding'
+  else
+    docker exec "$browser" firefox-esr --version
+    echo 'PASS: recreated unsigned ESR browser on restored CI volume; independent markers read without reseeding'
+  fi
+  if [ -n "${ESR_ROLLBACK_REF:-}" ]; then
+    # Roll back only the recovered copy. Never attach the original snapshot to
+    # the prior image, never alter its extension metadata, and never reseed.
+    test "$(profile_mount)" = "$restored_volume"
+    test "$(docker inspect --format '{{.Image}}' "$browser")" = "$original_image"
+    restored_id=$(docker inspect --format '{{.Id}}' "$browser")
+    candidate_browser_version=$(docker exec "$browser" firefox-esr --version)
+    docker stop --time 30 "$browser" >/dev/null
+    test "$(docker inspect --format '{{.State.Running}}' "$browser")" = false
+    docker rm "$browser" >/dev/null
+    start_browser "$restored_volume" "$prior_image"
+    test "$(docker inspect --format '{{.Id}}' "$browser")" != "$restored_id"
+    test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
+    test "$(profile_mount)" = "$restored_volume"
+    test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$browser")" = "$network"
+    test "$(docker exec "$browser" firefox-esr --version)" = "$candidate_browser_version"
+    printf 'PASS: prior image %s replaces candidate image %s on same restored volume %s\n' "$prior_image" "$original_image" "$restored_volume"
+    # Keep the original strict readiness check. Record the direct result separately
+    # and continue to the snapshot recovery even when direct downgrade fails.
+    if docker exec -i "$driver" node - "$prior_version" --after-restart < scripts/esr-smoke.js; then
+      echo 'DIRECT_ROLLBACK_RESULT PASS'
+    else
+      rc=$?
+      echo "DIRECT_ROLLBACK_RESULT FAIL exit=$rc"
+    fi
+    diagnose_rollback
+    docker stop --time 30 "$browser" >/dev/null
+    test "$(docker inspect --format '{{.State.Running}}' "$browser")" = false
+    docker rm "$browser" >/dev/null
+    preupgrade_restored="$prefix-preupgrade-restored"
+    test "$preupgrade_restored" != "$volume"
+    test "$preupgrade_restored" != "$restored_volume"
+    restore_profile "$preupgrade_restored" "$preupgrade_backup"
+    start_browser "$preupgrade_restored" "$prior_image"
+    test "$(docker inspect --format '{{.Image}}' "$browser")" = "$prior_image"
+    test "$(profile_mount)" = "$preupgrade_restored"
+    test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$browser")" = "$network"
+    test "$(docker exec "$browser" firefox-esr --version)" = "$candidate_browser_version"
+    docker exec -i "$driver" node - "$prior_version" --after-restart < scripts/esr-smoke.js
+    diagnose_rollback
+    docker volume inspect "$restored_volume" >/dev/null
+    docker volume inspect "$volume" >/dev/null
+    echo 'PASS: prior image plus pre-upgrade snapshot; original named IDs and independent markers without reseeding'
+    echo 'SNAPSHOT_ROLLBACK_RESULT PASS'
+  fi
+  # Prove the original stopped source still matches the archived snapshot.
+  docker run --rm --network none --user root --entrypoint /bin/sh \
+    --mount "type=volume,src=$volume,dst=/source,readonly" \
+    --mount "type=bind,src=$backup_dir,dst=/archive,readonly" "$prefix-firefox" -ec '
+      cd /archive
+      sha256sum -c profile.sha256
+      tar -C /source -dpf /archive/profile.tar
+    '
+  echo 'PASS: original source volume retained and archive comparison unchanged'
+fi
