@@ -1,4 +1,4 @@
-name: Disposable ESR gateway and KasmVNC framebuffer
+name: Disposable ESR graphical container acceptance
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-framebuffer-published-pin' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-graphical-containers' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -68,7 +68,9 @@ jobs:
                 test -x /usr/bin/chromium; \
                 echo system >/opt/browser-source; \
               fi; \
-              test -s /opt/browser-source
+              test -s /opt/browser-source; \
+              apt-get update; apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
+              rm -rf /var/lib/apt/lists/*
           DOCKER
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
@@ -205,14 +207,150 @@ jobs:
             console.log('PASS: both gateway listeners authenticated KasmVNC UI and actual RFB WebSocket; no desktop interaction');
           })().catch(e=>{console.error(e.message);process.exitCode=1;});
           JS
+          # Only fresh CI identities, using the existing authenticated command path.
+          visual_probe() {
+            compose run -T --rm --no-deps bootstrap node - "$1" <<'JS'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          const base='http://gateway:8081/agent-driver/v1';
+          const fixture='http://driver:8080/fixtures/session';
+          async function cmd(cmd,fields={}){
+            const r=await fetch(base+'/commands',{method:'POST',headers:{'X-API-Key':key,'Content-Type':'application/json'},body:JSON.stringify({cmd,...fields}),signal:AbortSignal.timeout(10000)});
+            assert.equal(r.status,200);const j=await r.json();assert.equal(j.ok,true);return j.result;
+          }
+          (async()=>{
+            const seed=process.argv[2]==='seed';
+            const ids=await cmd('containers.list');
+            const stores=[];
+            for(const [container,color,icon,slot] of [['ChatGPT 1','blue','fingerprint','A'],['ChatGPT 2','orange','briefcase','B']]){
+              let id=ids.find(x=>x.name===container);
+              if(seed){
+                assert.equal(id,undefined,'Fresh identity required');
+                id=await cmd('containers.ensure',{container,color,icon});
+                await cmd('tabs.create',{container,url:fixture+'?slot='+slot,active:true});
+              }
+              assert.ok(id);assert.equal(id.color,color);assert.equal(id.icon,icon);stores.push(id.cookieStoreId);
+              const tabs=await cmd('tabs.list',{container});
+              assert.equal(tabs.length,1);const tab=tabs[0];
+              assert.equal(tab.cookieStoreId,id.cookieStoreId);
+              const expected=fixture+'?slot='+slot+(!seed&&slot==='B'?'&visual=1':'');
+              assert.equal(tab.url,expected);
+              let read;
+              for(let i=0;i<30;i++){
+                try{read=await cmd('tabs.readText',{container,tabId:tab.tabId});if(read.text.includes('Local storage: '+slot))break;}catch{}
+                await new Promise(r=>setTimeout(r,500));
+              }
+              assert.ok(read.text.includes('Cookie session: '+slot));
+              assert.ok(read.text.includes('Local storage: '+slot));
+              if(!seed){
+                if(slot==='B')assert.ok(read.text.includes('Sent placeholder: graphical marker 014'));
+                else assert.ok(!read.text.includes('graphical marker 014'));
+              }
+              console.log('PASS '+(seed?'seed':'graphical readback')+' '+JSON.stringify({container,color,icon,cookieStoreId:id.cookieStoreId,tabId:tab.tabId,url:tab.url,slot}));
+            }
+            assert.notEqual(stores[0],stores[1]);
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          }
+          visual_probe seed
+          mkdir -p "$RUNNER_TEMP/kasm-visual-evidence"
+          chmod 0777 "$RUNNER_TEMP/kasm-visual-evidence"
           # The actual served Kasm/noVNC client, not a second RFB implementation.
           docker run --rm -i --init --user pwuser --cap-drop ALL \
             --security-opt no-new-privileges --shm-size=512m \
             --network "${project}_acceptance-front" \
+            --mount "type=bind,src=$RUNNER_TEMP/kasm-visual-evidence,dst=/evidence" \
             --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY'
-          import hashlib, json, os
+          import base64, csv, hashlib, io, json, os, subprocess
           from pathlib import Path
           from playwright.sync_api import sync_playwright
+          # OCR is limited to the remote canvas: native Firefox chrome is not a DOM
+          # in the outer browser. No OCR of live sessions or credentials.
+          def words(canvas):
+              encoded=canvas.evaluate("""c => {
+                  const d=document.createElement('canvas');
+                  d.width=c.width*2; d.height=c.height*2;
+                  d.getContext('2d').drawImage(c,0,0,d.width,d.height);
+                  return d.toDataURL('image/png').split(',')[1];
+              }""")
+              result=subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],
+                  input=base64.b64decode(encoded),capture_output=True,check=True)
+              rows=csv.DictReader(io.StringIO(result.stdout.decode()),delimiter='\t')
+              lines={}
+              for r in rows:
+                  if not r['text'].strip(): continue
+                  key=tuple(r[k] for k in ('block_num','par_num','line_num'))
+                  lines.setdefault(key,[]).append(r)
+              return list(lines.values())
+          def locate(lines, phrase):
+              target=phrase.lower().split()
+              for line in lines:
+                  tokens=[r['text'].lower() for r in line]
+                  for i in range(len(tokens)-len(target)+1):
+                      if tokens[i:i+len(target)]!=target: continue
+                      hit=line[i:i+len(target)]
+                      x=min(int(r['left']) for r in hit)/2
+                      y=min(int(r['top']) for r in hit)/2
+                      right=max(int(r['left'])+int(r['width']) for r in hit)/2
+                      bottom=max(int(r['top'])+int(r['height']) for r in hit)/2
+                      return (x,y,right,bottom)
+              raise AssertionError('Visible label missing: '+phrase+'; OCR lines: '+str([' '.join(r['text'] for r in l) for l in lines]))
+          def click_label(page,canvas,box):
+              bounds=canvas.bounding_box()
+              size=canvas.evaluate('c => [c.width,c.height]')
+              x=(box[0]+box[2])/2; y=(box[1]+box[3])/2
+              page.mouse.click(bounds['x']+x*bounds['width']/size[0],
+                               bounds['y']+y*bounds['height']/size[1])
+          def navigate(page,url):
+              page.keyboard.press('Control+l')
+              page.keyboard.type(url,delay=15)
+              page.keyboard.press('Enter')
+          def mask(canvas,box,rgb):
+              # Match the actual Mozilla color next to the OCR-located row label.
+              points=canvas.evaluate("""(c,a) => {
+                  const [box,rgb]=a, x0=Math.max(0,Math.floor(box[0]-42)),
+                      x1=Math.floor(box[0]-2), cy=(box[1]+box[3])/2,
+                      y0=Math.max(0,Math.floor(cy-18)), y1=Math.min(c.height,Math.ceil(cy+18));
+                  const data=c.getContext('2d').getImageData(x0,y0,x1-x0,y1-y0).data, out=[];
+                  for(let y=0;y<y1-y0;y++)for(let x=0;x<x1-x0;x++){
+                      const i=(y*(x1-x0)+x)*4;
+                      if(Math.max(...rgb.map((v,k)=>Math.abs(v-data[i+k])))<=24)out.push([x,y]);
+                  }
+                  return out;
+              }""",[box,rgb])
+              assert len(points)>=12, 'Expected icon color missing near visible row'
+              x=min(p[0] for p in points); y=min(p[1] for p in points)
+              return {(p[0]-x,p[1]-y) for p in points}
+          def similarity(a,b):
+              return len(a&b)/len(a|b)
+          def visual(page,canvas):
+              # Real pointer and keyboard events travel through the served noVNC client.
+              click_label(page,canvas,(640,400,640,400))
+              navigate(page,'http://driver:8080/fixtures/session?slot=B&visual=1')
+              page.wait_for_timeout(2500)
+              labels=words(canvas)
+              click_label(page,canvas,locate(labels,'Textarea composer'))
+              page.keyboard.type('graphical marker 014',delay=35)
+              click_label(page,canvas,locate(labels,'Send placeholder'))
+              page.wait_for_timeout(700)
+              canvas.screenshot(path='/evidence/fixture-graphical.png')
+              print('PASS: graphical navigation, label click, keyboard typing and send-button click issued through noVNC; independent readback follows',flush=True)
+              page.keyboard.press('Control+t')
+              navigate(page,'about:preferences#containers')
+              page.wait_for_timeout(3000)
+              labels=words(canvas)
+              personal=locate(labels,'Personal')
+              work=locate(labels,'Work')
+              a=locate(labels,'ChatGPT 1')
+              b=locate(labels,'ChatGPT 2')
+              blue=[55,173,255]; orange=[255,159,0]
+              ma=mask(canvas,a,blue); mb=mask(canvas,b,orange)
+              pa=mask(canvas,personal,blue); wb=mask(canvas,work,orange)
+              sa=similarity(ma,pa); sb=similarity(mb,wb); cross=similarity(ma,mb)
+              assert sa>=0.65 and sb>=0.65 and cross<0.9, (sa,sb,cross)
+              png=canvas.screenshot(path='/evidence/firefox-containers.png')
+              print('PASS: native Firefox container rows '+json.dumps({'ChatGPT 1':{'color':'blue','icon':'fingerprint','pixels':len(ma),'referenceSimilarity':sa},'ChatGPT 2':{'color':'orange','icon':'briefcase','pixels':len(mb),'referenceSimilarity':sb},'crossSimilarity':cross,'pngSha256':hashlib.sha256(png).hexdigest()}),flush=True)
           pw = os.environ['SERVICE_PASSWORD_ACCEPTANCEVNC']
           # CI-only HTTP origins emulate secure-context browser APIs; no external TLS claim.
           origins = ['http://gateway', 'http://gateway:8081']
@@ -263,6 +401,8 @@ jobs:
                       print('PASS ' + root + ' actual noVNC connected; framebuffer ' +
                             json.dumps(sample) + '; canvas PNG bytes=' + str(len(png)) +
                             ' sha256=' + hashlib.sha256(png).hexdigest(), flush=True)
+                      if root.endswith(':8081'):
+                          visual(page,page.locator('#noVNC_container canvas').first)
                   except Exception:
                       # Only bounded, non-secret diagnostics; no page dump or credential values.
                       print('FAIL ' + root + ' connected=' + str(page.evaluate(
@@ -275,3 +415,11 @@ jobs:
               browser.close()
           print('PASS: both gateway listeners completed actual noVNC RFB session and rendered desktop framebuffer', flush=True)
           PY
+          visual_probe verify
+          echo 'PASS: graphical input independently verified in named fixture B; fixture A unchanged'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: disposable-graphical-container-evidence
+          path: ${{ runner.temp }}/kasm-visual-evidence/*.png
+          if-no-files-found: error
+          retention-days: 7
