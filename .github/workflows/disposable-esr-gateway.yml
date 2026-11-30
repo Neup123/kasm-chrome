@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-graphical-active-ready' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-activation-native-diagnostic' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -72,6 +72,41 @@ jobs:
               apt-get update; apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
               rm -rf /var/lib/apt/lists/*
           DOCKER
+          # Disposable source instrumentation only; do not ship this XPI.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('extension/core.js')
+          s=p.read_text()
+          old='.map(tab => tabResult(tab, identity));'
+          new='''.map(tab => tabResult(tab, identity));
+          '''
+          assert s.count(old)==1
+          old='return tabs.filter(tab => tab.cookieStoreId === identity.cookieStoreId && protocol.isAllowedUrl(tab.url))\n            .map(tab => tabResult(tab, identity));'
+          new='''const filtered = tabs.filter(tab => tab.cookieStoreId === identity.cookieStoreId && protocol.isAllowedUrl(tab.url));
+          return Promise.all(filtered.map(async tab => {
+            const result = tabResult(tab, identity);
+            if (!/^http:\\/\\/driver:8080\\/fixtures\\/session\\?slot=[AB](?:&visual=1)?$/.test(tab.url)) return result;
+            const native = await browser.tabs.get(tab.id);
+            const selected = await browser.tabs.query({windowId: native.windowId, active: true});
+            const win = await browser.windows.get(native.windowId);
+            result.ciNative = {queryActive: tab.active, getActive: native.active,
+              windowId: native.windowId, windowFocused: win.focused,
+              selectedIds: selected.map(t => t.id)};
+            return result;
+          }));'''
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old='return tabResult({ ...tab, url: tab.url || request.url }, identity);'
+          new='''const result = tabResult({ ...tab, url: tab.url || request.url }, identity);
+          if (/^http:\\/\\/driver:8080\\/fixtures\\/session\\?slot=[AB]$/.test(request.url)) {
+            const native = await browser.tabs.get(tab.id);
+            result.ciCreate = {requested: request.active, createActive: tab.active,
+              getActive: native.active, windowId: native.windowId};
+          }
+          return result;'''
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          PY
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
           compose exec -T gateway nginx -v
@@ -229,7 +264,7 @@ jobs:
                 assert.equal(id,undefined,'Fresh identity required');
                 id=await cmd('containers.ensure',{container,color,icon});
                 created=await cmd('tabs.create',{container,url:fixture+'?slot='+slot,active:true});
-                console.log('Created synthetic tab '+JSON.stringify({container,tabId:created.tabId,url:created.url,status:created.status}));
+                console.log('Created synthetic tab '+JSON.stringify({container,tabId:created.tabId,url:created.url,status:created.status,active:created.active,ciCreate:created.ciCreate}));
               }
               assert.ok(id);assert.equal(id.color,color);assert.equal(id.icon,icon);stores.push(id.cookieStoreId);
               const expected=fixture+'?slot='+slot+(!seed&&slot==='B'?'&visual=1':'');
@@ -247,6 +282,7 @@ jobs:
               assert.equal(tab.url,expected);
               assert.equal(tab.status,'complete');
               if(created)assert.equal(tab.tabId,created.tabId);
+              if(seed) { assert.ok(tab.ciNative,'native diagnostic missing'); console.log('NATIVE '+JSON.stringify({container,tab})); }
               if(seed&&slot==='B')assert.equal(tab.active,true,container+' expected active tab after bounded readiness; observed '+JSON.stringify(tab));
 
               let read;
@@ -266,7 +302,10 @@ jobs:
           })().catch(e=>{console.error(e.stack);process.exitCode=1;});
           JS
           }
-          visual_probe seed
+          # Capture X11 evidence even when the activation assertion fails.
+          if visual_probe seed; then seed_rc=0; else seed_rc=$?; fi
+          compose exec -T firefox sh -c 'printf "DISPLAY=%s\\n" "$DISPLAY"; xprop -root _NET_ACTIVE_WINDOW _NET_CLIENT_LIST; xwininfo -root -tree | grep -i firefox || true; for pid in $(pgrep -x firefox-esr || true); do if tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq /esr-profile; then printf "ESR profile argument found on pid %s\\n" "$pid"; fi; done' || echo 'X11 diagnostic command failed'
+          test "$seed_rc" -eq 0
           mkdir -p "$RUNNER_TEMP/kasm-visual-evidence"
           chmod 0777 "$RUNNER_TEMP/kasm-visual-evidence"
           # The actual served Kasm/noVNC client, not a second RFB implementation.
