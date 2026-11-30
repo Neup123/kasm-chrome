@@ -1,4 +1,4 @@
-name: Disposable ESR gateway and KasmVNC framebuffer
+name: Disposable ESR noVNC input transport
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-framebuffer-published-pin' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-novnc-input-transport' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -229,8 +229,12 @@ jobs:
                       viewport={'width':1280,'height':800})
                   page = context.new_page()
                   sockets = []
-                  page.on('websocket', lambda ws: sockets.append(ws.url))
-                  response = page.goto(root + '/?autoconnect=1&encrypt=0&video_rendering_mode=canvas2d',
+                  frames = []
+                  def watch(ws):
+                      sockets.append(ws.url)
+                      ws.on('framesent',lambda payload: frames.append(payload))
+                  page.on('websocket',watch)
+                  response = page.goto(root + '/?autoconnect=1&encrypt=0&view_only=0&video_rendering_mode=canvas2d',
                                        wait_until='domcontentloaded', timeout=30000)
                   assert response.status == 200
                   try:
@@ -263,6 +267,31 @@ jobs:
                       print('PASS ' + root + ' actual noVNC connected; framebuffer ' +
                             json.dumps(sample) + '; canvas PNG bytes=' + str(len(png)) +
                             ' sha256=' + hashlib.sha256(png).hexdigest(), flush=True)
+                      # Inspect actual outgoing RFB input messages, without replay or injection.
+                      canvas=page.locator('#noVNC_container canvas').first
+                      frames.clear()
+                      canvas.click(position={'x':300,'y':300})
+                      canvas.focus()
+                      page.keyboard.press('q')
+                      page.wait_for_timeout(600)
+                      key=[]
+                      pointer=[]
+                      for payload in frames:
+                          if not isinstance(payload,bytes):continue
+                          if len(payload)==8 and payload[0]==4:
+                              key.append((int.from_bytes(payload[4:8],'big'),payload[1]))
+                          elif len(payload)==12 and payload[:2]==b'\xff\x00':
+                              key.append((int.from_bytes(payload[4:8],'big'),int.from_bytes(payload[2:4],'big')))
+                          elif len(payload)==6 and payload[0]==5:
+                              pointer.append(payload[1])
+                          elif len(payload)==11 and payload[0]==5:
+                              pointer.append(int.from_bytes(payload[1:3],'big'))
+                      focus=page.evaluate("() => ({tag:document.activeElement?.tagName,id:document.activeElement?.id})")
+                      print('INPUT transport '+root+' '+json.dumps({'focus':focus,'keys':key,'pointerMasks':pointer,'binaryFrameTypesAndLengths':[[p[0],len(p)] for p in frames if isinstance(p,bytes) and p]}),flush=True)
+                      assert (113,1) in key and (113,0) in key, 'Missing q press/release RFB frames'
+                      assert any(m&1 for m in pointer) and any(m==0 for m in pointer), 'Missing left pointer press/release RFB frames'
+                      assert page.evaluate("document.documentElement.classList.contains('noVNC_connected')")
+                      print('PASS: '+root+' actual noVNC graphical input emitted RFB key and pointer press/release through gateway WebSocket',flush=True)
                   except Exception:
                       # Only bounded, non-secret diagnostics; no page dump or credential values.
                       print('FAIL ' + root + ' connected=' + str(page.evaluate(
