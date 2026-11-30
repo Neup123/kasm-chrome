@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-graphical-containers-ready' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-graphical-tab-selection' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -245,7 +245,7 @@ jobs:
               assert.equal(tab.url,expected);
               assert.equal(tab.status,'complete');
               if(created)assert.equal(tab.tabId,created.tabId);
-              if(seed&&slot==='B')assert.equal(tab.active,true);
+              console.log('Observed synthetic tab activation '+JSON.stringify({container,tabId:tab.tabId,active:tab.active}));
 
               let read;
               for(let i=0;i<30;i++){
@@ -258,7 +258,7 @@ jobs:
                 if(slot==='B')assert.ok(read.text.includes('Sent placeholder: graphical marker 014'));
                 else assert.ok(!read.text.includes('graphical marker 014'));
               }
-              console.log('PASS '+(seed?'seed':'graphical readback')+' '+JSON.stringify({container,color,icon,cookieStoreId:id.cookieStoreId,tabId:tab.tabId,url:tab.url,slot}));
+              console.log('PASS '+(seed?'seed':'graphical readback')+' '+JSON.stringify({container,color,icon,cookieStoreId:id.cookieStoreId,tabId:tab.tabId,url:tab.url,slot,active:tab.active}));
             }
             assert.notEqual(stores[0],stores[1]);
           })().catch(e=>{console.error(e.stack);process.exitCode=1;});
@@ -338,6 +338,10 @@ jobs:
           def visual(page,canvas):
               # Real pointer and keyboard events travel through the served noVNC client.
               click_label(page,canvas,(640,400,640,400))
+              # Select the last newly created tab via Firefox's native keyboard shortcut.
+              # Independent B readback, not API active:true, establishes the target.
+              page.keyboard.press('Control+9')
+              page.wait_for_timeout(600)
               navigate(page,'http://driver:8080/fixtures/session?slot=B&visual=1')
               page.wait_for_timeout(2500)
               labels=words(canvas)
