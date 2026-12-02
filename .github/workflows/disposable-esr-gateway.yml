@@ -1,0 +1,737 @@
+name: Disposable ESR graphical container acceptance
+on:
+  pull_request:
+    branches: [test/release-0.1.2-coolify-acceptance]
+permissions:
+  contents: read
+jobs:
+  gateway-bootstrap:
+    if: github.head_ref == 'review/combined-014-esr-graphical-trusted-fixture' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Run existing acceptance services with disposable unsigned ESR
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -m pip install 'PyYAML==6.0.3'
+          work=$(mktemp -d)
+          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export SERVICE_HEX_64_ACCEPTANCEAPI=$(openssl rand -hex 32)
+          export SERVICE_PASSWORD_ACCEPTANCEVNC=$(openssl rand -hex 16)
+          export ACCEPTANCE_CI_FIXTURE=1
+          # Never print resolved Compose configuration or credential values.
+          python3 - "$work/compose.json" <<'PY'
+          import json, pathlib, sys, yaml
+          source = yaml.safe_load(pathlib.Path('docker-compose.release-acceptance.yml').read_text())
+          assert set(source['services']) == {'init','firefox','driver','gateway','bootstrap'}
+          assert json.loads(pathlib.Path('extension/manifest.json').read_text())['version'] == '0.1.4'
+          browser = source['services']['firefox']
+          assert browser['build']['dockerfile'] == 'firefox/Dockerfile'
+          browser['build']['dockerfile'] = 'firefox/Dockerfile.esr'
+          # Disposable-only local Marionette transport, never published or deployed.
+          browser['environment']['APP_ARGS'] = '-profile /esr-profile --marionette'
+          browser['environment']['MOZ_REMOTE_ALLOW_SYSTEM_ACCESS'] = '1'
+          assert browser['volumes'].count('acceptance-profile:/home/kasm-user') == 1
+          browser['volumes'] = [v.replace('acceptance-profile:/home/kasm-user','acceptance-profile:/esr-profile') for v in browser['volumes']]
+          # No runtime egress or host routes, including the normally external-facing networks.
+          for network in source['networks'].values():
+              network['internal'] = True
+          for service in source['services'].values():
+              assert not service.get('ports') and not service.get('container_name')
+          for category in ('networks','volumes'):
+              assert all(not x.get('external') and not x.get('name') for x in source[category].values())
+          assert source['services']['gateway']['build']['dockerfile'] == 'firefox/Dockerfile.acceptance-gateway'
+          assert source['services']['bootstrap']['build']['dockerfile'] == 'scripts/Dockerfile.acceptance-bootstrap'
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(source))
+          print('PASS: existing five-service Compose derived; only ESR recipe/profile and internal networks changed')
+          PY
+          compose() { docker compose --project-directory "$GITHUB_WORKSPACE" -p "$project" -f "$work/compose.json" "$@"; }
+          cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$work"; }
+          trap cleanup EXIT
+          compose config --quiet
+          # Disposable source instrumentation only; do not ship this XPI.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('extension/core.js')
+          s=p.read_text()
+          old='.map(tab => tabResult(tab, identity));'
+          new='''.map(tab => tabResult(tab, identity));
+          '''
+          assert s.count(old)==1
+          old='return tabs.filter(tab => tab.cookieStoreId === identity.cookieStoreId && protocol.isAllowedUrl(tab.url))\n            .map(tab => tabResult(tab, identity));'
+          new='''const filtered = tabs.filter(tab => tab.cookieStoreId === identity.cookieStoreId && protocol.isAllowedUrl(tab.url));
+          return Promise.all(filtered.map(async tab => {
+            const result = tabResult(tab, identity);
+            if (!/^http:\\/\\/driver:8080\\/fixtures\\/session\\?slot=[AB](?:&visual=1)?$/.test(tab.url)) return result;
+            const native = await browser.tabs.get(tab.id);
+            const selected = await browser.tabs.query({windowId: native.windowId, active: true});
+            const win = await browser.windows.get(native.windowId);
+            result.ciNative = {queryActive: tab.active, getActive: native.active,
+              windowId: native.windowId, windowFocused: win.focused,
+              selectedIds: selected.map(t => t.id)};
+            return result;
+          }));'''
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old='return tabResult({ ...tab, url: tab.url || request.url }, identity);'
+          new='''const result = tabResult({ ...tab, url: tab.url || request.url }, identity);
+          if (/^http:\\/\\/driver:8080\\/fixtures\\/session\\?slot=[AB]$/.test(request.url)) {
+            const native = await browser.tabs.get(tab.id);
+            result.ciCreate = {requested: request.active, createActive: tab.active,
+              getActive: native.active, windowId: native.windowId};
+            if (request.active === true) {
+              // Same URL, same window, default cookie store: disposable negative/positive control.
+              // Only run once; close only the tab created by this experiment.
+              if (request.url.endsWith('?slot=A')) {
+                requireLive(request, isCurrent);
+                const baseline = await browser.tabs.query({windowId: native.windowId, active: true});
+                const control = await browser.tabs.create({url: request.url,
+                  windowId: native.windowId, active: true, cookieStoreId: 'firefox-default'});
+                try {
+                  requireLive(request, isCurrent);
+                  const controlUpdate = await browser.tabs.update(control.id, {active: true});
+                  const observed = await browser.tabs.get(control.id);
+                  const selected = await browser.tabs.query({windowId: native.windowId, active: true});
+                  const win = await browser.windows.get(native.windowId);
+                  result.ciControl = {tabId: control.id, windowId: observed.windowId,
+                    cookieStoreId: observed.cookieStoreId, createActive: control.active,
+                    updateActive: controlUpdate.active, getActive: observed.active,
+                    selectedIds: selected.map(t => t.id), windowFocused: win.focused,
+                    baselineIds: baseline.map(t => t.id)};
+                } finally {
+                  await browser.tabs.remove(control.id);
+                }
+                const restored = await browser.tabs.query({windowId: native.windowId, active: true});
+                result.ciControl.afterCloseIds = restored.map(t => t.id);
+              }
+              // Explicit native selection of the exact newly created synthetic tab.
+              // Do not assume creation-time activation, and do not touch any other tab.
+              requireLive(request, isCurrent);
+              const updated = await browser.tabs.update(tab.id, {active: true});
+              result.ciUpdate = {tabId: updated.id, active: updated.active,
+                windowId: updated.windowId, cookieStoreId: updated.cookieStoreId};
+            }
+          }
+          return result;'''
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          PY
+          # Install Mozilla's documented Python Marionette client only in this CI image.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('firefox/Dockerfile.esr')
+          s=p.read_text()
+          old='--no-install-recommends firefox-esr'
+          assert s.count(old)==1
+          s=s.replace(old,old+' python3-venv')
+          p.write_text(s+'\nUSER root\nRUN python3 -m venv /opt/ci-marionette && /opt/ci-marionette/bin/pip install --no-cache-dir marionette-driver==3.8.0\nUSER 1000\n')
+          PY
+          # Give only the visual synthetic fixture deterministic rendered control targets.
+          # The production source files are not changed; these edits exist only in the CI build context.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('driver/server.js')
+          s=p.read_text()
+          old='<main><h1>Container isolation fixture</h1>'
+          new="""${url.searchParams.get('visual')==='1' ? '<style>main{font:18px sans-serif;margin:12px}h1,p{margin:8px 0}label{display:block}#composer{display:block;box-sizing:border-box;width:360px;height:76px;background:#12d4b8;color:#000;border:2px solid #222}#rich-composer{min-height:24px}#send{display:block;width:220px;height:54px;background:#e53e8f;color:#000;border:2px solid #222}</style>' : ''}<main><h1>Container isolation fixture</h1>"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old='<p id="events">Input events: 0</p>'
+          new=old+"""<p id="ci-trusted">Trusted composer pointer: 0; input: 0; send pointer: 0; click: 0; untrusted: 0</p>"""
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          p=Path('driver/fixture.js')
+          p.write_text(p.read_text()+"""
+          ;(() => {
+            if (new URLSearchParams(location.search).get('visual') !== '1') return;
+            const counts={pointer:0,input:0,sendPointer:0,click:0,untrusted:0};
+            const output=document.getElementById('ci-trusted');
+            const record=(id,event,key) => document.getElementById(id).addEventListener(event,e=>{
+              counts[e.isTrusted?key:'untrusted']++;
+              output.textContent='Trusted composer pointer: '+counts.pointer+'; input: '+counts.input+
+                '; send pointer: '+counts.sendPointer+'; click: '+counts.click+'; untrusted: '+counts.untrusted;
+            });
+            record('composer','pointerdown','pointer');
+            record('composer','input','input');
+            record('send','pointerdown','sendPointer');
+            record('send','click','click');
+          })();
+          """)
+          PY
+          compose build firefox driver gateway bootstrap
+          compose up -d --no-build init firefox driver gateway
+          compose exec -T gateway nginx -v
+          compose exec -T firefox firefox-esr --version
+          # Actual init writes fresh synthetic credentials; actual bootstrap uses the gateway.
+          compose run -T --rm --no-deps bootstrap | tee "$work/first.log"
+          grep -F 'PASS: gateway browser and driver reject unauthenticated access; authenticated 0.1.4 bridge ready' "$work/first.log"
+          grep -F 'PASS: created fresh acceptance tab' "$work/first.log" | grep -F '"fixture":true'
+          probe() {
+            compose run -T --rm --no-deps bootstrap node - <<'JS'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          const root='http://gateway:8081';
+          const base=root+'/agent-driver/v1';
+          const container='Kasm Release Acceptance';
+          const fixture='http://driver:8080/fixtures/session';
+          async function cmd(cmd, fields={}){
+            const r=await fetch(base+'/commands',{method:'POST',headers:{'X-API-Key':key,'Content-Type':'application/json'},body:JSON.stringify({cmd,...fields}),signal:AbortSignal.timeout(10000)});
+            assert.equal(r.status,200); const j=await r.json(); assert.equal(j.ok,true); return j.result;
+          }
+          (async()=>{
+            const ids=await cmd('containers.list');
+            const identity=ids.find(x=>x.name===container);
+            assert.ok(identity);
+            const tabs=await cmd('tabs.list',{container});
+            assert.equal(tabs.length,1);
+            const tab=tabs[0];
+            assert.equal(tab.cookieStoreId,identity.cookieStoreId);
+            assert.equal(tab.url,fixture);
+            let found=false;
+            for(let i=0;i<30;i++){
+              try { const r=await cmd('tabs.readText',{container,tabId:tab.tabId}); if(r.text.includes('This page uses placeholder data only.')){found=true;break;} }catch{}
+              await new Promise(r=>setTimeout(r,1000));
+            }
+            assert.ok(found,'Fixture content not readable through gateway');
+            for(const path of ['/ws','/fixtures/session','/healthz']){
+              const r=await fetch(root+path,{headers:{'X-API-Key':key},redirect:'manual'});
+              assert.equal(r.status,401);
+            }
+            console.log(JSON.stringify({cookieStoreId:identity.cookieStoreId,tabId:tab.tabId,url:tab.url}));
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          }
+          probe > "$work/before.json"
+          compose run -T --rm --no-deps bootstrap | tee "$work/second.log"
+          grep -F 'Acceptance container already has tabs; no existing tab touched' "$work/second.log"
+          probe > "$work/after.json"
+          cmp "$work/before.json" "$work/after.json"
+          cat "$work/after.json"
+          echo 'PASS: actual gateway fixture readback, private route denial, and unchanged identity/tab after repeated bootstrap'
+          echo 'PASS: disposable combined 0.1.4 ESR gateway/bootstrap; not deployed acceptance'
+          # Reuse the driver's pinned ws dependency in a separate front-only client.
+          # No API/managed/profile mounts and no published host port.
+          image=$(compose images -q driver)
+          test -n "$image"
+          docker run --rm -i --network "${project}_acceptance-front" \
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC --entrypoint node "$image" - <<'JS'
+          const assert=require('node:assert/strict');
+          const WebSocket=require('ws');
+          const pw=process.env.SERVICE_PASSWORD_ACCEPTANCEVNC;
+          assert.match(pw,/^[a-f0-9]{32}$/);
+          const auth='Basic '+Buffer.from('kasm_user:'+pw).toString('base64');
+          const wrong='Basic '+Buffer.from('kasm_user:incorrect-synthetic').toString('base64');
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          async function get(root,authorization){
+            return fetch(root+'/',{headers:authorization?{Authorization:authorization}:{},redirect:'follow',signal:AbortSignal.timeout(10000)});
+          }
+          function handshake(root,authorization,expected){
+            return new Promise((resolve,reject)=>{
+              const socket=new WebSocket(root.replace('http:','ws:')+'/websockify',['binary'],{
+                headers:authorization?{Authorization:authorization}:{},
+                origin:root,handshakeTimeout:10000,followRedirects:false
+              });
+              let done=false, upgraded=false, bytes=Buffer.alloc(0);
+              const timer=setTimeout(()=>finish(new Error('WebSocket/RFB timeout')),15000);
+              function finish(error){
+                if(done)return; done=true; clearTimeout(timer);
+                socket.terminate();
+                error?reject(error):resolve();
+              }
+              socket.on('unexpected-response',(req,res)=>{
+                const status=res.statusCode, challenge=res.headers['www-authenticate'];
+                res.resume();
+                req.destroy();
+                if(status!==expected || expected===101 || !/^Basic /i.test(challenge||'')){
+                  finish(new Error('unexpected WebSocket HTTP '+status+' expected '+expected));return;
+                }
+                console.log('PASS '+root+' WebSocket rejected HTTP '+status);
+                finish();
+              });
+              socket.on('upgrade',res=>{upgraded=res.statusCode===101;});
+              socket.on('message',(data,binary)=>{
+                try{
+                  assert.equal(expected,101);assert.equal(upgraded,true);
+                  assert.equal(socket.protocol,'binary');assert.equal(binary,true);
+                  bytes=Buffer.concat([bytes,Buffer.from(data)]);
+                  if(bytes.length<12)return;
+                  const greeting=bytes.subarray(0,12).toString('ascii');
+                  assert.match(greeting,/^RFB \d{3}\.\d{3}\n$/);
+                  console.log('PASS '+root+' WebSocket HTTP 101 binary; actual RFB greeting '+JSON.stringify(greeting));
+                  finish();
+                }catch(e){finish(e);}
+              });
+              socket.on('error',finish);
+              socket.on('close',()=>{if(!done)finish(new Error('WebSocket closed before expected evidence'));});
+            });
+          }
+          (async()=>{
+            for(const root of ['http://gateway','http://gateway:8081']){
+              for(const credential of [undefined,wrong]){
+                const r=await get(root,credential);
+                assert.equal(r.status,401);
+                assert.match(r.headers.get('www-authenticate')||'',/^Basic /i);
+                await r.arrayBuffer();
+              }
+              let page;
+              for(let i=0;i<20;i++){
+                try{page=await get(root,auth);}catch(e){if(i===19)throw e;await sleep(1000);continue;}
+                if(![502,503,504].includes(page.status))break;
+                await page.arrayBuffer();await sleep(1000);
+              }
+              assert.equal(page.status,200);
+              assert.equal(new URL(page.url).origin,new URL(root).origin);
+              assert.match(page.headers.get('content-type')||'',/text\/html/i);
+              const html=await page.text();
+              assert.match(html,/KasmVNC|noVNC/i);
+              console.log('PASS '+root+' browser UI HTTP 200; missing/wrong Basic HTTP 401');
+              await handshake(root,undefined,401);
+              await handshake(root,wrong,401);
+              await handshake(root,auth,101);
+            }
+            console.log('PASS: both gateway listeners authenticated KasmVNC UI and actual RFB WebSocket; no desktop interaction');
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          # Only fresh CI identities, using the existing authenticated command path.
+          visual_probe() {
+            compose run -T --rm --no-deps bootstrap node - "$1" <<'JS'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          const base='http://gateway:8081/agent-driver/v1';
+          const fixture='http://driver:8080/fixtures/session';
+          async function cmd(cmd,fields={}){
+            const r=await fetch(base+'/commands',{method:'POST',headers:{'X-API-Key':key,'Content-Type':'application/json'},body:JSON.stringify({cmd,...fields}),signal:AbortSignal.timeout(10000)});
+            assert.equal(r.status,200);const j=await r.json();assert.equal(j.ok,true);return j.result;
+          }
+          (async()=>{
+            const seed=process.argv[2]==='seed';
+            const ids=await cmd('containers.list');
+            const stores=[];
+            const activationFailures=[];
+            for(const [container,color,icon,slot] of [['ChatGPT 1','blue','fingerprint','A'],['ChatGPT 2','orange','briefcase','B']]){
+              let id=ids.find(x=>x.name===container), created;
+              if(seed){
+                assert.equal(id,undefined,'Fresh identity required');
+                id=await cmd('containers.ensure',{container,color,icon});
+                created=await cmd('tabs.create',{container,url:fixture+'?slot='+slot,active:true});
+                console.log('Created synthetic tab '+JSON.stringify({container,tabId:created.tabId,url:created.url,status:created.status,active:created.active,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate}));
+                if(slot==='A'){
+                  assert.ok(created.ciControl,'default-store comparison missing');
+                  const control=created.ciControl;
+                  console.log('CONTROL default-store '+JSON.stringify(control));
+                  assert.equal(control.cookieStoreId,'firefox-default');
+                  assert.equal(control.windowId,created.ciCreate.windowId);
+                  assert.notEqual(control.tabId,created.tabId);
+                  assert.equal(control.windowFocused,true);
+                  assert.deepEqual(control.afterCloseIds,control.baselineIds,'Control did not restore previous selection');
+                }
+                assert.ok(created.ciUpdate,'explicit native update missing');
+                assert.equal(created.ciUpdate.tabId,created.tabId);
+                assert.equal(created.ciUpdate.cookieStoreId,id.cookieStoreId);
+                assert.equal(created.ciUpdate.windowId,created.ciCreate.windowId);
+              }
+              assert.ok(id);assert.equal(id.color,color);assert.equal(id.icon,icon);stores.push(id.cookieStoreId);
+              const expected=fixture+'?slot='+slot+(!seed&&slot==='B'?'&visual=1':'');
+              let tabs=[];
+              for(let i=0;i<60;i++){
+                tabs=await cmd('tabs.list',{container});
+                if(tabs.length===1&&tabs[0].url===expected&&tabs[0].status==='complete'&&
+                   tabs[0].cookieStoreId===id.cookieStoreId&&(!created||tabs[0].tabId===created.tabId)&&
+                   (!seed||(tabs[0].active===true&&tabs[0].ciNative?.getActive===true&&tabs[0].ciNative?.queryActive===true&&tabs[0].ciNative?.selectedIds?.length===1&&tabs[0].ciNative.selectedIds[0]===created.tabId)))break;
+                await new Promise(r=>setTimeout(r,500));
+              }
+              assert.equal(tabs.length,1,container+' expected one allowed tab; observed '+JSON.stringify(tabs));
+              const tab=tabs[0];
+              assert.equal(tab.cookieStoreId,id.cookieStoreId);
+              assert.equal(tab.url,expected);
+              assert.equal(tab.status,'complete');
+              if(created)assert.equal(tab.tabId,created.tabId);
+              if(seed) { assert.ok(tab.ciNative,'native diagnostic missing'); console.log('NATIVE '+JSON.stringify({container,tab})); }
+              if(seed){
+                try {
+                assert.equal(tab.active,true,container+' explicit update did not select tab; observed '+JSON.stringify(tab));
+                assert.equal(tab.ciNative.getActive,true);
+                assert.equal(tab.ciNative.queryActive,true);
+                assert.equal(tab.ciNative.windowId,created.ciUpdate.windowId);
+                assert.equal(tab.ciNative.windowFocused,true);
+                assert.deepEqual(tab.ciNative.selectedIds,[created.tabId]);
+                console.log('PASS explicit native activation '+JSON.stringify({container,tabId:tab.tabId,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate,ciNative:tab.ciNative}));
+                } catch (error) {
+                  if (error.code !== 'ERR_ASSERTION') throw error;
+                  activationFailures.push(container);
+                  console.error('FAIL explicit native activation '+JSON.stringify({container,tabId:tab.tabId,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate,ciNative:tab.ciNative,assertion:error.message}));
+                }
+              }
+
+              let read;
+              for(let i=0;i<30;i++){
+                try{read=await cmd('tabs.readText',{container,tabId:tab.tabId});if(read.text.includes('Local storage: '+slot)&&(seed||slot==='A'||read.text.includes('Sent placeholder: graphical marker 014')))break;}catch{}
+                await new Promise(r=>setTimeout(r,500));
+              }
+              assert.ok(read.text.includes('Cookie session: '+slot));
+              assert.ok(read.text.includes('Local storage: '+slot));
+              if(!seed){
+                if(slot==='B'){
+                  assert.ok(read.text.includes('Sent placeholder: graphical marker 014'));
+                  const trusted=read.text.match(/Trusted composer pointer: (\d+); input: (\d+); send pointer: (\d+); click: (\d+); untrusted: (\d+)/);
+                  assert.ok(trusted,'Missing independent trusted DOM event readback');
+                  const counts=trusted.slice(1).map(Number);
+                  assert.ok(counts[0]>=1&&counts[1]>=1&&counts[2]>=1&&counts[3]>=1&&counts[4]===0, JSON.stringify(counts));
+                  console.log('PASS trusted DOM input '+JSON.stringify({container,tabId:tab.tabId,counts}));
+                }
+                else assert.ok(!read.text.includes('graphical marker 014'));
+              }
+              console.log('PASS '+(seed?'seed':'graphical readback')+' '+JSON.stringify({container,color,icon,cookieStoreId:id.cookieStoreId,tabId:tab.tabId,url:tab.url,slot}));
+            }
+            assert.notEqual(stores[0],stores[1]);
+            assert.equal(activationFailures.length,0,'Explicit native activation failed: '+activationFailures.join(', '));
+          })().catch(e=>{console.error(e.stack);process.exitCode=1;});
+          JS
+          }
+          # Capture X11 evidence even when explicit native selection fails.
+          if visual_probe seed; then seed_rc=0; else seed_rc=$?; fi
+          compose exec -T firefox sh -c 'printf "DISPLAY=%s\\n" "$DISPLAY"; xprop -root _NET_ACTIVE_WINDOW _NET_CLIENT_LIST; xwininfo -root -tree | grep -i firefox || true; for pid in $(pgrep -x firefox-esr || true); do if tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq /esr-profile; then printf "ESR profile argument found on pid %s\\n" "$pid"; fi; done' || echo 'X11 diagnostic command failed'
+          # Correlate selected X11 window with the actual Firefox process and report only allowlisted flags.
+          compose exec -T firefox python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          def out(*cmd): return subprocess.check_output(cmd,text=True,timeout=8)
+          wid=re.search(r'0x[0-9a-fA-F]+',out('xprop','-root','_NET_ACTIVE_WINDOW')).group()
+          assert int(wid,16)>0
+          props=out('xprop','-id',wid,'_NET_WM_PID','WM_CLASS')
+          pid=int(re.search(r'_NET_WM_PID[^=]*=\s*(\d+)',props).group(1))
+          args=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+          exe=Path(os.readlink(f'/proc/{pid}/exe')).name
+          flags={name:any(arg.lstrip(b'-').lower()==name.encode() for arg in args[1:]) for name in ['kiosk','headless','private-window','new-window','no-remote']}
+          profile=any(a.lstrip(b'-')==b'profile' and b==b'/esr-profile' for a,b in zip(args,args[1:]))
+          assert 'firefox' in exe.lower() and 'firefox' in props.lower()
+          assert profile, 'Active Firefox process did not use expected isolated profile'
+          print('STARTUP MODE '+json.dumps(dict(window=int(wid,16),pid=pid,exe=exe,profileArgument=profile,flags=flags)),flush=True)
+          PY
+          # Probe the same existing browser after the original native activation gate.
+          # Fixed local-only script; no arbitrary script endpoint and no production use.
+          chrome_rc=0
+          compose exec -T firefox /opt/ci-marionette/bin/python - <<'PY' || chrome_rc=$?
+          import json, time, socket
+          from pathlib import Path
+          from marionette_driver.marionette import Marionette
+          # Refuse non-loopback listeners for the privileged test protocol.
+          for _ in range(30):
+              listeners=[]
+              for p in (Path('/proc/net/tcp'),Path('/proc/net/tcp6')):
+                  if not p.exists(): continue
+                  for line in p.read_text().splitlines()[1:]:
+                      cols=line.split()
+                      addr,port=cols[1].split(':')
+                      if int(port,16)==2828 and cols[3]=='0A': listeners.append(addr)
+              if listeners: break
+              time.sleep(1)
+          assert listeners and all(a in ('0100007F','00000000000000000000000001000000') for a in listeners), 'Marionette is not loopback-only'
+          print('PASS: privileged test protocol is loopback-only',flush=True)
+          m=Marionette(host='127.0.0.1',port=2828,socket_timeout=30)
+          m.start_session()
+          m.set_context(m.CONTEXT_CHROME)
+          common = """
+          const S = Services;
+          const wins = Array.from(S.wm.getEnumerator('navigator:browser'));
+          const base = 'http://driver:8080/fixtures/session?slot=';
+          const slot = t => ['A','B'].find(s => t.linkedBrowser.currentURI.spec===base+s) || null;
+          const w = wins.find(w => w.gBrowser && Array.from(w.gBrowser.tabs).some(t=>slot(t)==='A') &&
+            Array.from(w.gBrowser.tabs).some(t=>slot(t)==='B'));
+          if (!w) throw Error('Expected both synthetic fixtures in one chrome window');
+          const gb=w.gBrowser;
+          const snapshot=()=>({windowCount:wins.length,focused:S.focus.activeWindow===w,
+            selectedSlot:slot(gb.selectedTab),tabs:Array.from(gb.tabs).map((t,index)=>({
+              index,slot:slot(t),selected:t===gb.selectedTab,hidden:t.hidden,
+              closing:!!t.closing,userContextId:t.getAttribute('usercontextid')||'0'}))});
+          """
+          prefs = ["browser.tabs.loadInBackground","browser.tabs.loadDivertedInBackground",
+                   "browser.tabs.loadBookmarksInBackground","browser.tabs.loadBookmarksInTabs",
+                   "browser.tabs.tabMinWidth","browser.tabs.inTitlebar","browser.tabs.drawInTitlebar",
+                   "browser.tabs.opentabfor.middleclick","browser.link.open_newwindow",
+                   "browser.link.open_newwindow.restriction","browser.privatebrowsing.autostart",
+                   "privacy.userContext.enabled","privacy.userContext.ui.enabled",
+                   "browser.sessionstore.restore_on_demand","browser.startup.page",
+                   "browser.fullscreen.autohide","browser.tabs.remote.autostart"]
+          evidence=m.execute_script(common+"""
+            const p=S.prefs, out={};
+            for(const name of arguments[0]){
+              const type=p.getPrefType(name);
+              let value=null, def=null;
+              if(type===p.PREF_BOOL){value=p.getBoolPref(name);try{def=p.getDefaultBranch('').getBoolPref(name);}catch{}}
+              else if(type===p.PREF_INT){value=p.getIntPref(name);try{def=p.getDefaultBranch('').getIntPref(name);}catch{}}
+              out[name]={type,value,defaultValue:def,locked:p.prefIsLocked(name),hasUserValue:p.prefHasUserValue(name)};
+            }
+            const pol=S.policies;
+            let active=null;
+            try { active=Object.keys(pol.getActivePolicies()||{}).sort(); } catch {}
+            return {prefs:out,policyStatus:pol.status,activePolicyNames:active,chrome:snapshot()};
+          """,script_args=[prefs])
+          print('EFFECTIVE CHROME '+json.dumps(evidence,sort_keys=True),flush=True)
+          assert evidence['activePolicyNames'] is not None, 'Active policy enumeration unavailable'
+          assert all(any(t['slot']==s for t in evidence['chrome']['tabs']) for s in ('A','B'))
+          outcomes=[]
+          for slot in ('A','B'):
+              immediate=m.execute_script(common+"""
+                const target=Array.from(gb.tabs).find(t=>slot(t)===arguments[0]);
+                if (!target || target.hidden || target.closing) throw Error('Synthetic chrome target not selectable');
+                gb.selectedTab=target;
+                return snapshot();
+              """,script_args=[slot])
+              time.sleep(1)
+              later=m.execute_script(common+"return snapshot();")
+              result=dict(target=slot,immediate=immediate,after=later)
+              print('NATIVE CHROME SELECT '+json.dumps(result,sort_keys=True),flush=True)
+              outcomes.append(immediate['selectedSlot']==slot and later['selectedSlot']==slot)
+          m.delete_session()
+          assert all(outcomes), 'Direct chrome selection failed for one or both fixtures'
+          print('PASS: direct Firefox chrome selection retained both exact synthetic targets',flush=True)
+          PY
+          # Independent extension readback of B after browser-chrome selection, even if the chrome test failed.
+          readback_rc=0
+          compose run -T --rm --no-deps bootstrap node - <<'JS' || readback_rc=$?
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          (async()=>{
+            const observed=[];
+            for(const [container,slot] of [['ChatGPT 1','A'],['ChatGPT 2','B']]){
+              const r=await fetch('http://gateway:8081/agent-driver/v1/commands',{method:'POST',
+                headers:{'X-API-Key':key,'Content-Type':'application/json'},
+                body:JSON.stringify({cmd:'tabs.list',container}),signal:AbortSignal.timeout(10000)});
+              assert.equal(r.status,200);const j=await r.json();assert.equal(j.ok,true);
+              assert.equal(j.result.length,1);const tab=j.result[0];
+              assert.equal(tab.url,'http://driver:8080/fixtures/session?slot='+slot);
+              assert.ok(tab.ciNative);observed.push({slot,tabId:tab.tabId,active:tab.active,native:tab.ciNative});
+            }
+            console.log('CHROME INDEPENDENT READBACK '+JSON.stringify(observed));
+            assert.equal(observed[0].active,false);assert.equal(observed[1].active,true);
+            assert.deepEqual(observed[1].native.selectedIds,[observed[1].tabId]);
+          })().catch(e=>{console.error(e.stack);process.exitCode=1;});
+          JS
+          test "$chrome_rc" -eq 0
+          test "$readback_rc" -eq 0
+          # Original explicit activation gate remains independent and mandatory.
+          test "$seed_rc" -eq 0
+          # Install the maintained browser test client at build time only.
+          docker build -t "$project-playwright" - <<'DOCKER'
+          FROM python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+          ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+          RUN set -eu; \
+              pip install --no-cache-dir playwright==1.56.0; \
+              useradd --create-home --uid 1000 pwuser; \
+              if python -m playwright install --with-deps chromium; then \
+                chmod -R a+rX /opt/pw-browsers; \
+                echo bundled >/opt/browser-source; \
+              else \
+                apt-get update; \
+                apt-get install -y --no-install-recommends chromium; \
+                test -x /usr/bin/chromium; \
+                echo system >/opt/browser-source; \
+              fi; \
+              test -s /opt/browser-source; \
+              apt-get update; apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
+              rm -rf /var/lib/apt/lists/*
+          DOCKER
+          mkdir -p "$RUNNER_TEMP/kasm-visual-evidence"
+          chmod 0777 "$RUNNER_TEMP/kasm-visual-evidence"
+          # The actual served Kasm/noVNC client, not a second RFB implementation.
+          gui_rc=0
+          docker run --rm -i --init --user pwuser --cap-drop ALL \
+            --security-opt no-new-privileges --shm-size=512m \
+            --network "${project}_acceptance-front" \
+            --mount "type=bind,src=$RUNNER_TEMP/kasm-visual-evidence,dst=/evidence" \
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY' || gui_rc=$?
+          import base64, csv, hashlib, io, json, os, subprocess
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          # OCR is limited to the remote canvas: native Firefox chrome is not a DOM
+          # in the outer browser. No OCR of live sessions or credentials.
+          def words(canvas):
+              encoded=canvas.evaluate("""c => {
+                  const d=document.createElement('canvas');
+                  d.width=c.width*2; d.height=c.height*2;
+                  d.getContext('2d').drawImage(c,0,0,d.width,d.height);
+                  return d.toDataURL('image/png').split(',')[1];
+              }""")
+              result=subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],
+                  input=base64.b64decode(encoded),capture_output=True,check=True)
+              rows=csv.DictReader(io.StringIO(result.stdout.decode()),delimiter='\t')
+              lines={}
+              for r in rows:
+                  if not r['text'].strip(): continue
+                  key=tuple(r[k] for k in ('block_num','par_num','line_num'))
+                  lines.setdefault(key,[]).append(r)
+              return list(lines.values())
+          def locate(lines, phrase):
+              target=phrase.lower().split()
+              for line in lines:
+                  tokens=[r['text'].lower() for r in line]
+                  for i in range(len(tokens)-len(target)+1):
+                      if tokens[i:i+len(target)]!=target: continue
+                      hit=line[i:i+len(target)]
+                      x=min(int(r['left']) for r in hit)/2
+                      y=min(int(r['top']) for r in hit)/2
+                      right=max(int(r['left'])+int(r['width']) for r in hit)/2
+                      bottom=max(int(r['top'])+int(r['height']) for r in hit)/2
+                      return (x,y,right,bottom)
+              raise AssertionError('Visible label missing: '+phrase+'; OCR lines: '+str([' '.join(r['text'] for r in l) for l in lines]))
+          def click_label(page,canvas,box):
+              bounds=canvas.bounding_box()
+              size=canvas.evaluate('c => [c.width,c.height]')
+              x=(box[0]+box[2])/2; y=(box[1]+box[3])/2
+              page.mouse.click(bounds['x']+x*bounds['width']/size[0],
+                               bounds['y']+y*bounds['height']/size[1])
+          def navigate(page,url):
+              page.keyboard.press('Control+l')
+              page.keyboard.type(url,delay=15)
+              page.keyboard.press('Enter')
+          def mask(canvas,box,rgb):
+              # Match the actual Mozilla color next to the OCR-located row label.
+              points=canvas.evaluate("""(c,a) => {
+                  const [box,rgb]=a, x0=Math.max(0,Math.floor(box[0]-42)),
+                      x1=Math.floor(box[0]-2), cy=(box[1]+box[3])/2,
+                      y0=Math.max(0,Math.floor(cy-18)), y1=Math.min(c.height,Math.ceil(cy+18));
+                  const data=c.getContext('2d').getImageData(x0,y0,x1-x0,y1-y0).data, out=[];
+                  for(let y=0;y<y1-y0;y++)for(let x=0;x<x1-x0;x++){
+                      const i=(y*(x1-x0)+x)*4;
+                      if(Math.max(...rgb.map((v,k)=>Math.abs(v-data[i+k])))<=24)out.push([x,y]);
+                  }
+                  return out;
+              }""",[box,rgb])
+              assert len(points)>=12, 'Expected icon color missing near visible row'
+              x=min(p[0] for p in points); y=min(p[1] for p in points)
+              return {(p[0]-x,p[1]-y) for p in points}
+          def similarity(a,b):
+              return len(a&b)/len(a|b)
+          def color_box(page,canvas,rgb):
+              # Find the actual painted control pixels, not guessed viewport coordinates.
+              for _ in range(40):
+                  box=canvas.evaluate("""(c,rgb) => {
+                      const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
+                      let x0=w,y0=h,x1=-1,y1=-1,n=0;
+                      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+                          const i=4*(y*w+x);
+                          if(d[i+3]!==255 || Math.max(...rgb.map((v,k)=>Math.abs(v-d[i+k])))>18)continue;
+                          x0=Math.min(x,x0);x1=Math.max(x,x1);y0=Math.min(y,y0);y1=Math.max(y,y1);n++;
+                      }
+                      const width=x1-x0+1,height=y1-y0+1;
+                      if(n<1800 || width<75 || height<20 || n/(width*height)<0.6)return null;
+                      return {bounds:[x0,y0,x1,y1],width,height,count:n};
+                  }""",rgb)
+                  if box:
+                      print('COLOR TARGET '+json.dumps({'rgb':rgb,**box}),flush=True)
+                      return tuple(box['bounds'])
+                  page.wait_for_timeout(250)
+              raise AssertionError('Rendered synthetic control color missing: '+str(rgb))
+          def visual(page,canvas):
+              # Real pointer and keyboard events travel through the served noVNC client.
+              click_label(page,canvas,(640,400,640,400))
+              navigate(page,'http://driver:8080/fixtures/session?slot=B&visual=1')
+              page.wait_for_timeout(2500)
+              canvas.focus()
+              click_label(page,canvas,color_box(page,canvas,[18,212,184]))
+              page.keyboard.type('graphical marker 014',delay=35)
+              click_label(page,canvas,color_box(page,canvas,[229,62,143]))
+              page.wait_for_timeout(700)
+              canvas.screenshot(path='/evidence/fixture-graphical.png')
+              print('PASS: graphical navigation, label click, keyboard typing and send-button click issued through noVNC; independent readback follows',flush=True)
+              page.keyboard.press('Control+t')
+              navigate(page,'about:preferences#containers')
+              page.wait_for_timeout(3000)
+              labels=words(canvas)
+              personal=locate(labels,'Personal')
+              work=locate(labels,'Work')
+              a=locate(labels,'ChatGPT 1')
+              b=locate(labels,'ChatGPT 2')
+              blue=[55,173,255]; orange=[255,159,0]
+              ma=mask(canvas,a,blue); mb=mask(canvas,b,orange)
+              pa=mask(canvas,personal,blue); wb=mask(canvas,work,orange)
+              sa=similarity(ma,pa); sb=similarity(mb,wb); cross=similarity(ma,mb)
+              assert sa>=0.65 and sb>=0.65 and cross<0.9, (sa,sb,cross)
+              png=canvas.screenshot(path='/evidence/firefox-containers.png')
+              print('PASS: native Firefox container rows '+json.dumps({'ChatGPT 1':{'color':'blue','icon':'fingerprint','pixels':len(ma),'referenceSimilarity':sa},'ChatGPT 2':{'color':'orange','icon':'briefcase','pixels':len(mb),'referenceSimilarity':sb},'crossSimilarity':cross,'pngSha256':hashlib.sha256(png).hexdigest()}),flush=True)
+          pw = os.environ['SERVICE_PASSWORD_ACCEPTANCEVNC']
+          # CI-only HTTP origins emulate secure-context browser APIs; no external TLS claim.
+          origins = ['http://gateway', 'http://gateway:8081']
+          with sync_playwright() as p:
+              source = Path('/opt/browser-source').read_text().strip()
+              assert source in ('bundled', 'system')
+              print('Browser installation source: ' + source, flush=True)
+              browser = p.chromium.launch(executable_path='/usr/bin/chromium' if source == 'system' else None, args=[
+                  '--unsafely-treat-insecure-origin-as-secure=' + ','.join(origins)])
+              print('Chromium ' + browser.version, flush=True)
+              for root in origins:
+                  context = browser.new_context(
+                      http_credentials={'username':'kasm_user','password':pw,'origin':root},
+                      viewport={'width':1280,'height':800})
+                  page = context.new_page()
+                  sockets = []
+                  page.on('websocket', lambda ws: sockets.append(ws.url))
+                  response = page.goto(root + '/?autoconnect=1&encrypt=0&video_rendering_mode=canvas2d',
+                                       wait_until='domcontentloaded', timeout=30000)
+                  assert response.status == 200
+                  try:
+                      page.wait_for_function(
+                          "() => document.documentElement.classList.contains('noVNC_connected')",
+                          timeout=60000)
+                      sample = page.wait_for_function("""() => {
+                          const c = document.querySelector('#noVNC_container canvas');
+                          if (!c || c.width < 320 || c.height < 200) return false;
+                          const ctx = c.getContext('2d');
+                          if (!ctx) return false;
+                          const data = ctx.getImageData(0,0,c.width,c.height).data;
+                          const colors = new Set();
+                          let opaque = 0, count = 0;
+                          for (let i=0; i<data.length; i+=64) {
+                              count++;
+                              if(data[i+3]===255) {
+                                  opaque++;
+                                  colors.add((data[i]<<16)|(data[i+1]<<8)|data[i+2]);
+                              }
+                          }
+                          if (opaque < count*0.9 || colors.size < 32) return false;
+                          return {width:c.width,height:c.height,opaqueSamples:opaque,
+                                  samples:count,distinctColors:colors.size};
+                      }""", timeout=60000).json_value()
+                      assert any(u == root.replace('http:', 'ws:') + '/websockify' for u in sockets), 'Expected gateway WebSocket absent'
+                      png = page.locator('#noVNC_container canvas').first.screenshot(timeout=10000)
+                      assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png)>1024
+                      assert page.evaluate("document.documentElement.classList.contains('noVNC_connected')")
+                      print('PASS ' + root + ' actual noVNC connected; framebuffer ' +
+                            json.dumps(sample) + '; canvas PNG bytes=' + str(len(png)) +
+                            ' sha256=' + hashlib.sha256(png).hexdigest(), flush=True)
+                      if root.endswith(':8081'):
+                          visual(page,page.locator('#noVNC_container canvas').first)
+                  except Exception:
+                      # Only bounded, non-secret diagnostics; no page dump or credential values.
+                      print('FAIL ' + root + ' connected=' + str(page.evaluate(
+                          "document.documentElement.classList.contains('noVNC_connected')")) +
+                          ' canvas_count=' + str(page.locator('#noVNC_container canvas').count()) +
+                          ' websocket_count=' + str(len(sockets)), flush=True)
+                      raise
+                  finally:
+                      context.close()
+              browser.close()
+          print('PASS: both gateway listeners completed actual noVNC RFB session and rendered desktop framebuffer', flush=True)
+          PY
+          readback_rc=0
+          visual_probe verify || readback_rc=$?
+          if [ "$readback_rc" -eq 0 ]; then echo 'PASS: graphical input independently verified in named fixture B; fixture A unchanged'; fi
+          test "$readback_rc" -eq 0
+          test "$gui_rc" -eq 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: disposable-graphical-container-evidence
+          path: ${{ runner.temp }}/kasm-visual-evidence/*.png
+          if-no-files-found: error
+          retention-days: 7
