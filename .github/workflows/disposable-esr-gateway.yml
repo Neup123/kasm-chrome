@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-explicit-native-activation' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-activation-default-store-control' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -83,6 +83,30 @@ jobs:
             result.ciCreate = {requested: request.active, createActive: tab.active,
               getActive: native.active, windowId: native.windowId};
             if (request.active === true) {
+              // Same URL, same window, default cookie store: disposable negative/positive control.
+              // Only run once; close only the tab created by this experiment.
+              if (request.url.endsWith('?slot=A')) {
+                requireLive(request, isCurrent);
+                const baseline = await browser.tabs.query({windowId: native.windowId, active: true});
+                const control = await browser.tabs.create({url: request.url,
+                  windowId: native.windowId, active: true, cookieStoreId: 'firefox-default'});
+                try {
+                  requireLive(request, isCurrent);
+                  const controlUpdate = await browser.tabs.update(control.id, {active: true});
+                  const observed = await browser.tabs.get(control.id);
+                  const selected = await browser.tabs.query({windowId: native.windowId, active: true});
+                  const win = await browser.windows.get(native.windowId);
+                  result.ciControl = {tabId: control.id, windowId: observed.windowId,
+                    cookieStoreId: observed.cookieStoreId, createActive: control.active,
+                    updateActive: controlUpdate.active, getActive: observed.active,
+                    selectedIds: selected.map(t => t.id), windowFocused: win.focused,
+                    baselineIds: baseline.map(t => t.id)};
+                } finally {
+                  await browser.tabs.remove(control.id);
+                }
+                const restored = await browser.tabs.query({windowId: native.windowId, active: true});
+                result.ciControl.afterCloseIds = restored.map(t => t.id);
+              }
               // Explicit native selection of the exact newly created synthetic tab.
               // Do not assume creation-time activation, and do not touch any other tab.
               requireLive(request, isCurrent);
@@ -254,6 +278,16 @@ jobs:
                 id=await cmd('containers.ensure',{container,color,icon});
                 created=await cmd('tabs.create',{container,url:fixture+'?slot='+slot,active:true});
                 console.log('Created synthetic tab '+JSON.stringify({container,tabId:created.tabId,url:created.url,status:created.status,active:created.active,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate}));
+                if(slot==='A'){
+                  assert.ok(created.ciControl,'default-store comparison missing');
+                  const control=created.ciControl;
+                  console.log('CONTROL default-store '+JSON.stringify(control));
+                  assert.equal(control.cookieStoreId,'firefox-default');
+                  assert.equal(control.windowId,created.ciCreate.windowId);
+                  assert.notEqual(control.tabId,created.tabId);
+                  assert.equal(control.windowFocused,true);
+                  assert.deepEqual(control.afterCloseIds,control.baselineIds,'Control did not restore previous selection');
+                }
                 assert.ok(created.ciUpdate,'explicit native update missing');
                 assert.equal(created.ciUpdate.tabId,created.tabId);
                 assert.equal(created.ciUpdate.cookieStoreId,id.cookieStoreId);
@@ -313,6 +347,23 @@ jobs:
           # Capture X11 evidence even when explicit native selection fails.
           if visual_probe seed; then seed_rc=0; else seed_rc=$?; fi
           compose exec -T firefox sh -c 'printf "DISPLAY=%s\\n" "$DISPLAY"; xprop -root _NET_ACTIVE_WINDOW _NET_CLIENT_LIST; xwininfo -root -tree | grep -i firefox || true; for pid in $(pgrep -x firefox-esr || true); do if tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq /esr-profile; then printf "ESR profile argument found on pid %s\\n" "$pid"; fi; done' || echo 'X11 diagnostic command failed'
+          # Correlate selected X11 window with the actual Firefox process and report only allowlisted flags.
+          compose exec -T firefox python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          def out(*cmd): return subprocess.check_output(cmd,text=True,timeout=8)
+          wid=re.search(r'0x[0-9a-fA-F]+',out('xprop','-root','_NET_ACTIVE_WINDOW')).group()
+          assert int(wid,16)>0
+          props=out('xprop','-id',wid,'_NET_WM_PID','WM_CLASS')
+          pid=int(re.search(r'_NET_WM_PID[^=]*=\s*(\d+)',props).group(1))
+          args=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+          exe=Path(os.readlink(f'/proc/{pid}/exe')).name
+          flags={name:any(arg.lstrip(b'-').lower()==name.encode() for arg in args[1:]) for name in ['kiosk','headless','private-window','new-window','no-remote']}
+          profile=any(a.lstrip(b'-')==b'profile' and b==b'/esr-profile' for a,b in zip(args,args[1:]))
+          assert 'firefox' in exe.lower() and 'firefox' in props.lower()
+          assert profile, 'Active Firefox process did not use expected isolated profile'
+          print('STARTUP MODE '+json.dumps(dict(window=int(wid,16),pid=pid,exe=exe,profileArgument=profile,flags=flags)),flush=True)
+          PY
           test "$seed_rc" -eq 0
           # Install the maintained browser test client at build time only.
           docker build -t "$project-playwright" - <<'DOCKER'
