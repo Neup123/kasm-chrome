@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-activation-default-store-control' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-effective-chrome-selection' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -34,6 +34,9 @@ jobs:
           browser = source['services']['firefox']
           assert browser['build']['dockerfile'] == 'firefox/Dockerfile'
           browser['build']['dockerfile'] = 'firefox/Dockerfile.esr'
+          # Disposable-only local Marionette transport, never published or deployed.
+          browser['environment']['APP_ARGS'] = '-profile /esr-profile --marionette'
+          browser['environment']['MOZ_REMOTE_ALLOW_SYSTEM_ACCESS'] = '1'
           assert browser['volumes'].count('acceptance-profile:/home/kasm-user') == 1
           browser['volumes'] = [v.replace('acceptance-profile:/home/kasm-user','acceptance-profile:/esr-profile') for v in browser['volumes']]
           # No runtime egress or host routes, including the normally external-facing networks.
@@ -118,6 +121,16 @@ jobs:
           return result;'''
           assert s.count(old)==1
           p.write_text(s.replace(old,new))
+          PY
+          # Install Mozilla's documented Python Marionette client only in this CI image.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('firefox/Dockerfile.esr')
+          s=p.read_text()
+          old='--no-install-recommends firefox-esr'
+          assert s.count(old)==1
+          s=s.replace(old,old+' python3-venv')
+          p.write_text(s+'\nUSER root\nRUN python3 -m venv /opt/ci-marionette && /opt/ci-marionette/bin/pip install --no-cache-dir marionette-driver==3.8.0\nUSER 1000\n')
           PY
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
@@ -364,6 +377,110 @@ jobs:
           assert profile, 'Active Firefox process did not use expected isolated profile'
           print('STARTUP MODE '+json.dumps(dict(window=int(wid,16),pid=pid,exe=exe,profileArgument=profile,flags=flags)),flush=True)
           PY
+          # Probe the same existing browser after the original native activation gate.
+          # Fixed local-only script; no arbitrary script endpoint and no production use.
+          chrome_rc=0
+          compose exec -T firefox /opt/ci-marionette/bin/python - <<'PY' || chrome_rc=$?
+          import json, time, socket
+          from pathlib import Path
+          from marionette_driver.marionette import Marionette
+          # Refuse non-loopback listeners for the privileged test protocol.
+          for _ in range(30):
+              listeners=[]
+              for p in (Path('/proc/net/tcp'),Path('/proc/net/tcp6')):
+                  if not p.exists(): continue
+                  for line in p.read_text().splitlines()[1:]:
+                      cols=line.split()
+                      addr,port=cols[1].split(':')
+                      if int(port,16)==2828 and cols[3]=='0A': listeners.append(addr)
+              if listeners: break
+              time.sleep(1)
+          assert listeners and all(a in ('0100007F','00000000000000000000000001000000') for a in listeners), 'Marionette is not loopback-only'
+          print('PASS: privileged test protocol is loopback-only',flush=True)
+          m=Marionette(host='127.0.0.1',port=2828,socket_timeout=30)
+          m.start_session()
+          m.set_context(m.CONTEXT_CHROME)
+          common = """
+          const S = Services;
+          const wins = Array.from(S.wm.getEnumerator('navigator:browser'));
+          const base = 'http://driver:8080/fixtures/session?slot=';
+          const slot = t => ['A','B'].find(s => t.linkedBrowser.currentURI.spec===base+s) || null;
+          const w = wins.find(w => w.gBrowser && Array.from(w.gBrowser.tabs).some(t=>slot(t)==='A') &&
+            Array.from(w.gBrowser.tabs).some(t=>slot(t)==='B'));
+          if (!w) throw Error('Expected both synthetic fixtures in one chrome window');
+          const gb=w.gBrowser;
+          const snapshot=()=>({windowCount:wins.length,focused:S.focus.activeWindow===w,
+            selectedSlot:slot(gb.selectedTab),tabs:Array.from(gb.tabs).map((t,index)=>({
+              index,slot:slot(t),selected:t===gb.selectedTab,hidden:t.hidden,
+              closing:!!t.closing,userContextId:t.getAttribute('usercontextid')||'0'}))});
+          """
+          prefs = ["browser.tabs.loadInBackground","browser.tabs.loadDivertedInBackground",
+                   "browser.tabs.loadBookmarksInBackground","browser.tabs.loadBookmarksInTabs",
+                   "browser.tabs.tabMinWidth","browser.tabs.inTitlebar","browser.tabs.drawInTitlebar",
+                   "browser.tabs.opentabfor.middleclick","browser.link.open_newwindow",
+                   "browser.link.open_newwindow.restriction","browser.privatebrowsing.autostart",
+                   "privacy.userContext.enabled","privacy.userContext.ui.enabled",
+                   "browser.sessionstore.restore_on_demand","browser.startup.page",
+                   "browser.fullscreen.autohide","browser.tabs.remote.autostart"]
+          evidence=m.execute_script(common+"""
+            const p=S.prefs, out={};
+            for(const name of arguments[0]){
+              const type=p.getPrefType(name);
+              let value=null, def=null;
+              if(type===p.PREF_BOOL){value=p.getBoolPref(name);try{def=p.getDefaultBranch('').getBoolPref(name);}catch{}}
+              else if(type===p.PREF_INT){value=p.getIntPref(name);try{def=p.getDefaultBranch('').getIntPref(name);}catch{}}
+              out[name]={type,value,defaultValue:def,locked:p.prefIsLocked(name),hasUserValue:p.prefHasUserValue(name)};
+            }
+            const pol=S.policies;
+            let active=null;
+            try { active=Object.keys(pol.getActivePolicies()||{}).sort(); } catch {}
+            return {prefs:out,policyStatus:pol.status,activePolicyNames:active,chrome:snapshot()};
+          """,script_args=[prefs])
+          print('EFFECTIVE CHROME '+json.dumps(evidence,sort_keys=True),flush=True)
+          assert evidence['activePolicyNames'] is not None, 'Active policy enumeration unavailable'
+          assert all(any(t['slot']==s for t in evidence['chrome']['tabs']) for s in ('A','B'))
+          outcomes=[]
+          for slot in ('A','B'):
+              immediate=m.execute_script(common+"""
+                const target=Array.from(gb.tabs).find(t=>slot(t)===arguments[0]);
+                if (!target || target.hidden || target.closing) throw Error('Synthetic chrome target not selectable');
+                gb.selectedTab=target;
+                return snapshot();
+              """,script_args=[slot])
+              time.sleep(1)
+              later=m.execute_script(common+"return snapshot();")
+              result=dict(target=slot,immediate=immediate,after=later)
+              print('NATIVE CHROME SELECT '+json.dumps(result,sort_keys=True),flush=True)
+              outcomes.append(immediate['selectedSlot']==slot and later['selectedSlot']==slot)
+          m.delete_session()
+          assert all(outcomes), 'Direct chrome selection failed for one or both fixtures'
+          print('PASS: direct Firefox chrome selection retained both exact synthetic targets',flush=True)
+          PY
+          # Independent extension readback of B after browser-chrome selection, even if the chrome test failed.
+          readback_rc=0
+          compose run -T --rm --no-deps bootstrap node - <<'JS' || readback_rc=$?
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          (async()=>{
+            const observed=[];
+            for(const [container,slot] of [['ChatGPT 1','A'],['ChatGPT 2','B']]){
+              const r=await fetch('http://gateway:8081/agent-driver/v1/commands',{method:'POST',
+                headers:{'X-API-Key':key,'Content-Type':'application/json'},
+                body:JSON.stringify({cmd:'tabs.list',container}),signal:AbortSignal.timeout(10000)});
+              assert.equal(r.status,200);const j=await r.json();assert.equal(j.ok,true);
+              assert.equal(j.result.length,1);const tab=j.result[0];
+              assert.equal(tab.url,'http://driver:8080/fixtures/session?slot='+slot);
+              assert.ok(tab.ciNative);observed.push({slot,tabId:tab.tabId,active:tab.active,native:tab.ciNative});
+            }
+            console.log('CHROME INDEPENDENT READBACK '+JSON.stringify(observed));
+            assert.equal(observed[0].active,false);assert.equal(observed[1].active,true);
+            assert.deepEqual(observed[1].native.selectedIds,[observed[1].tabId]);
+          })().catch(e=>{console.error(e.stack);process.exitCode=1;});
+          JS
+          test "$chrome_rc" -eq 0
+          test "$readback_rc" -eq 0
+          # Original explicit activation gate remains independent and mandatory.
           test "$seed_rc" -eq 0
           # Install the maintained browser test client at build time only.
           docker build -t "$project-playwright" - <<'DOCKER'
