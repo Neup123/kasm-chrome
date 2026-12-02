@@ -1,4 +1,4 @@
-name: Disposable ESR startup focus and milestone control
+name: Disposable ESR startup Spotlight identification
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,13 +6,13 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-startup-focus-control' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-spotlight-readonly' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, focus-only, milestone-only]
+        variant: [baseline]
     env:
       CI_ACTIVATION_VARIANT: ${{ matrix.variant }}
     steps:
@@ -135,7 +135,7 @@ jobs:
           s=p.read_text()
           old='--no-install-recommends firefox-esr'
           assert s.count(old)==1
-          s=s.replace(old,old+' python3-venv')
+          s=s.replace(old,old+' python3-venv scrot')
           p.write_text(s+'\nUSER root\nRUN python3 -m venv /opt/ci-marionette && /opt/ci-marionette/bin/pip install --no-cache-dir marionette-driver==3.8.0\nUSER 1000\n')
           PY
           # Disable the recommended bundle in every variant; vary only a non-consent-related preference.
@@ -399,6 +399,13 @@ jobs:
           PY
           # Probe the same existing browser after the original native activation gate.
           # Fixed local-only script; no arbitrary script endpoint and no production use.
+          # Capture the actual X11 framebuffer before attaching the read-only chrome observer.
+          mkdir -p "$RUNNER_TEMP/spotlight-evidence"
+          screenshot_rc=0
+          compose exec -T firefox sh -c 'scrot /tmp/ci-spotlight.png >/dev/null && cat /tmp/ci-spotlight.png && rm /tmp/ci-spotlight.png' > "$RUNNER_TEMP/spotlight-evidence/startup.png" || screenshot_rc=$?
+          if [ "$screenshot_rc" -eq 0 ]; then
+            sha256sum "$RUNNER_TEMP/spotlight-evidence/startup.png"
+          fi
           chrome_rc=0
           compose exec -T -e CI_ACTIVATION_VARIANT="$CI_ACTIVATION_VARIANT" firefox /opt/ci-marionette/bin/python - <<'PY' || chrome_rc=$?
           import json, time, socket, os
@@ -484,6 +491,24 @@ jobs:
             return {selectedURI:kind(gb.selectedBrowser.currentURI.spec),focusedElement:{tag:focused?.localName,id:focused?.id||null},windowTypes:Array.from(S.wm.getEnumerator(null)).map(x=>({type:x.document.documentElement.getAttribute('windowtype'),uri:kind(x.document.documentURI)})),dialogElements,frames};
           """)
           print('STARTUP BLOCKERS '+json.dumps(blockers,sort_keys=True),flush=True)
+          # Only read the known internal Spotlight frame. Do not query arbitrary pages,
+          # follow links, press controls, dismiss the modal, or modify consent/prefs.
+          message=m.execute_script(common+r"""
+            const dialog=w.document.getElementById('window-modal-dialog');
+            if(!dialog?.open) return {open:false};
+            const frame=Array.from(w.document.querySelectorAll('browser,iframe')).find(e=>(e.currentURI?.spec||e.getAttribute('src')||'').split(/[?#]/)[0]==='chrome://browser/content/spotlight.html' && e.getClientRects().length);
+            if(!frame)return {open:true,frameFound:false};
+            let doc=null;
+            try { doc=frame.contentDocument||frame.contentWindow?.document; } catch {}
+            if(!doc||doc.documentURI.split(/[?#]/)[0]!=='chrome://browser/content/spotlight.html')return {open:true,frameFound:true,documentAccessible:false};
+            const visible=e=>e.getClientRects().length>0&&doc.defaultView.getComputedStyle(e).visibility==='visible';
+            const compact=s=>String(s||'').replace(/\s+/g,' ').trim().slice(0,4000);
+            const buttons=Array.from(doc.querySelectorAll('button,[role=button],input[type=button]')).filter(visible).map(e=>({label:compact(e.innerText||e.value||e.getAttribute('aria-label')),l10n:e.getAttribute('data-l10n-id')}));
+            return {open:true,frameFound:true,documentAccessible:true,title:compact(doc.title),text:compact(doc.body?.innerText),buttons};
+          """)
+          print('SPOTLIGHT MESSAGE '+json.dumps(message,sort_keys=True),flush=True)
+          assert message['open'] and message.get('frameFound'), 'Expected native Spotlight modal missing'
+
           assert all(any(t['slot']==s for t in evidence['chrome']['tabs']) for s in ('A','B'))
           outcomes=[]
           for slot in ('A','B'):
@@ -528,4 +553,12 @@ jobs:
           test "$chrome_rc" -eq 0
           test "$readback_rc" -eq 0
           # Original explicit activation gate remains independent and mandatory.
+          test "$screenshot_rc" -eq 0
           test "$seed_rc" -eq 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: disposable-spotlight-evidence
+          path: ${{ runner.temp }}/spotlight-evidence/
+          if-no-files-found: warn
+          retention-days: 7
