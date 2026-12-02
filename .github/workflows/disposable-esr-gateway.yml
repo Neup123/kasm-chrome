@@ -1,0 +1,407 @@
+name: Disposable ESR preonboarding activation control
+on:
+  pull_request:
+    branches: [test/release-0.1.2-coolify-acceptance]
+permissions:
+  contents: read
+jobs:
+  gateway-bootstrap:
+    if: github.head_ref == 'review/combined-014-esr-preonboarding-control' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, preonboarding-disabled]
+    env:
+      CI_ACTIVATION_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Run existing acceptance services with disposable unsigned ESR
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -m pip install 'PyYAML==6.0.3'
+          work=$(mktemp -d)
+          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$CI_ACTIVATION_VARIANT"
+          export SERVICE_HEX_64_ACCEPTANCEAPI=$(openssl rand -hex 32)
+          export SERVICE_PASSWORD_ACCEPTANCEVNC=$(openssl rand -hex 16)
+          export ACCEPTANCE_CI_FIXTURE=1
+          # Never print resolved Compose configuration or credential values.
+          python3 - "$work/compose.json" <<'PY'
+          import json, pathlib, sys, yaml
+          source = yaml.safe_load(pathlib.Path('docker-compose.release-acceptance.yml').read_text())
+          assert set(source['services']) == {'init','firefox','driver','gateway','bootstrap'}
+          assert json.loads(pathlib.Path('extension/manifest.json').read_text())['version'] == '0.1.4'
+          browser = source['services']['firefox']
+          assert browser['build']['dockerfile'] == 'firefox/Dockerfile'
+          browser['build']['dockerfile'] = 'firefox/Dockerfile.esr'
+          assert browser['volumes'].count('acceptance-profile:/home/kasm-user') == 1
+          browser['volumes'] = [v.replace('acceptance-profile:/home/kasm-user','acceptance-profile:/esr-profile') for v in browser['volumes']]
+          # No runtime egress or host routes, including the normally external-facing networks.
+          for network in source['networks'].values():
+              network['internal'] = True
+          for service in source['services'].values():
+              assert not service.get('ports') and not service.get('container_name')
+          for category in ('networks','volumes'):
+              assert all(not x.get('external') and not x.get('name') for x in source[category].values())
+          assert source['services']['gateway']['build']['dockerfile'] == 'firefox/Dockerfile.acceptance-gateway'
+          assert source['services']['bootstrap']['build']['dockerfile'] == 'scripts/Dockerfile.acceptance-bootstrap'
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(source))
+          print('PASS: existing five-service Compose derived; only ESR recipe/profile and internal networks changed')
+          PY
+          compose() { docker compose --project-directory "$GITHUB_WORKSPACE" -p "$project" -f "$work/compose.json" "$@"; }
+          cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$work"; }
+          trap cleanup EXIT
+          compose config --quiet
+          # Disposable source instrumentation only; do not ship this XPI.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('extension/core.js')
+          s=p.read_text()
+          old='.map(tab => tabResult(tab, identity));'
+          new='''.map(tab => tabResult(tab, identity));
+          '''
+          assert s.count(old)==1
+          old='return tabs.filter(tab => tab.cookieStoreId === identity.cookieStoreId && protocol.isAllowedUrl(tab.url))\n            .map(tab => tabResult(tab, identity));'
+          new='''const filtered = tabs.filter(tab => tab.cookieStoreId === identity.cookieStoreId && protocol.isAllowedUrl(tab.url));
+          return Promise.all(filtered.map(async tab => {
+            const result = tabResult(tab, identity);
+            if (!/^http:\\/\\/driver:8080\\/fixtures\\/session\\?slot=[AB](?:&visual=1)?$/.test(tab.url)) return result;
+            const native = await browser.tabs.get(tab.id);
+            const selected = await browser.tabs.query({windowId: native.windowId, active: true});
+            const win = await browser.windows.get(native.windowId);
+            result.ciNative = {queryActive: tab.active, getActive: native.active,
+              windowId: native.windowId, windowFocused: win.focused,
+              selectedIds: selected.map(t => t.id)};
+            return result;
+          }));'''
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old='return tabResult({ ...tab, url: tab.url || request.url }, identity);'
+          new='''const result = tabResult({ ...tab, url: tab.url || request.url }, identity);
+          if (/^http:\\/\\/driver:8080\\/fixtures\\/session\\?slot=[AB]$/.test(request.url)) {
+            const native = await browser.tabs.get(tab.id);
+            result.ciCreate = {requested: request.active, createActive: tab.active,
+              getActive: native.active, windowId: native.windowId};
+            if (request.active === true) {
+              // Same URL, same window, default cookie store: disposable negative/positive control.
+              // Only run once; close only the tab created by this experiment.
+              if (request.url.endsWith('?slot=A')) {
+                requireLive(request, isCurrent);
+                const baseline = await browser.tabs.query({windowId: native.windowId, active: true});
+                const control = await browser.tabs.create({url: request.url,
+                  windowId: native.windowId, active: true, cookieStoreId: 'firefox-default'});
+                try {
+                  requireLive(request, isCurrent);
+                  const controlUpdate = await browser.tabs.update(control.id, {active: true});
+                  const observed = await browser.tabs.get(control.id);
+                  const selected = await browser.tabs.query({windowId: native.windowId, active: true});
+                  const win = await browser.windows.get(native.windowId);
+                  result.ciControl = {tabId: control.id, windowId: observed.windowId,
+                    cookieStoreId: observed.cookieStoreId, createActive: control.active,
+                    updateActive: controlUpdate.active, getActive: observed.active,
+                    selectedIds: selected.map(t => t.id), windowFocused: win.focused,
+                    baselineIds: baseline.map(t => t.id)};
+                } finally {
+                  await browser.tabs.remove(control.id);
+                }
+                const restored = await browser.tabs.query({windowId: native.windowId, active: true});
+                result.ciControl.afterCloseIds = restored.map(t => t.id);
+              }
+              // Explicit native selection of the exact newly created synthetic tab.
+              // Do not assume creation-time activation, and do not touch any other tab.
+              requireLive(request, isCurrent);
+              const updated = await browser.tabs.update(tab.id, {active: true});
+              result.ciUpdate = {tabId: updated.id, active: updated.active,
+                windowId: updated.windowId, cookieStoreId: updated.cookieStoreId};
+            }
+          }
+          return result;'''
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          PY
+          # Single experimental variable; no privileged browser automation startup.
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          p=Path('firefox/policies.json')
+          data=json.loads(p.read_text())
+          prefs=data['policies']['Preferences']
+          variant=os.environ['CI_ACTIVATION_VARIANT']
+          assert variant in ('baseline','preonboarding-disabled')
+          assert 'browser.preonboarding.enabled' not in prefs
+          if variant=='preonboarding-disabled':
+              prefs['browser.preonboarding.enabled']={'Value':False,'Status':'locked'}
+              p.write_text(json.dumps(data,indent=2)+'\n')
+          print('PREFERENCE CONTROL '+json.dumps({'variant':variant,'configured':prefs.get('browser.preonboarding.enabled')}))
+          PY
+          compose build firefox driver gateway bootstrap
+          # BuildKit does not necessarily load its FROM image into the engine store.
+          # The build log records the resolved FROM digest; do not abort on a missing local tag.
+          compose up -d --no-build init firefox driver gateway
+          compose exec -T gateway nginx -v
+          compose exec -T firefox firefox-esr --version
+          # Actual init writes fresh synthetic credentials; actual bootstrap uses the gateway.
+          compose run -T --rm --no-deps bootstrap | tee "$work/first.log"
+          grep -F 'PASS: gateway browser and driver reject unauthenticated access; authenticated 0.1.4 bridge ready' "$work/first.log"
+          grep -F 'PASS: created fresh acceptance tab' "$work/first.log" | grep -F '"fixture":true'
+          probe() {
+            compose run -T --rm --no-deps bootstrap node - <<'JS'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          const root='http://gateway:8081';
+          const base=root+'/agent-driver/v1';
+          const container='Kasm Release Acceptance';
+          const fixture='http://driver:8080/fixtures/session';
+          async function cmd(cmd, fields={}){
+            const r=await fetch(base+'/commands',{method:'POST',headers:{'X-API-Key':key,'Content-Type':'application/json'},body:JSON.stringify({cmd,...fields}),signal:AbortSignal.timeout(10000)});
+            assert.equal(r.status,200); const j=await r.json(); assert.equal(j.ok,true); return j.result;
+          }
+          (async()=>{
+            const ids=await cmd('containers.list');
+            const identity=ids.find(x=>x.name===container);
+            assert.ok(identity);
+            const tabs=await cmd('tabs.list',{container});
+            assert.equal(tabs.length,1);
+            const tab=tabs[0];
+            assert.equal(tab.cookieStoreId,identity.cookieStoreId);
+            assert.equal(tab.url,fixture);
+            let found=false;
+            for(let i=0;i<30;i++){
+              try { const r=await cmd('tabs.readText',{container,tabId:tab.tabId}); if(r.text.includes('This page uses placeholder data only.')){found=true;break;} }catch{}
+              await new Promise(r=>setTimeout(r,1000));
+            }
+            assert.ok(found,'Fixture content not readable through gateway');
+            for(const path of ['/ws','/fixtures/session','/healthz']){
+              const r=await fetch(root+path,{headers:{'X-API-Key':key},redirect:'manual'});
+              assert.equal(r.status,401);
+            }
+            console.log(JSON.stringify({cookieStoreId:identity.cookieStoreId,tabId:tab.tabId,url:tab.url}));
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          }
+          probe > "$work/before.json"
+          compose run -T --rm --no-deps bootstrap | tee "$work/second.log"
+          grep -F 'Acceptance container already has tabs; no existing tab touched' "$work/second.log"
+          probe > "$work/after.json"
+          cmp "$work/before.json" "$work/after.json"
+          cat "$work/after.json"
+          echo 'PASS: actual gateway fixture readback, private route denial, and unchanged identity/tab after repeated bootstrap'
+          echo 'PASS: disposable combined 0.1.4 ESR gateway/bootstrap; not deployed acceptance'
+          # Reuse the driver's pinned ws dependency in a separate front-only client.
+          # No API/managed/profile mounts and no published host port.
+          image=$(compose images -q driver)
+          test -n "$image"
+          docker run --rm -i --network "${project}_acceptance-front" \
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC --entrypoint node "$image" - <<'JS'
+          const assert=require('node:assert/strict');
+          const WebSocket=require('ws');
+          const pw=process.env.SERVICE_PASSWORD_ACCEPTANCEVNC;
+          assert.match(pw,/^[a-f0-9]{32}$/);
+          const auth='Basic '+Buffer.from('kasm_user:'+pw).toString('base64');
+          const wrong='Basic '+Buffer.from('kasm_user:incorrect-synthetic').toString('base64');
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          async function get(root,authorization){
+            return fetch(root+'/',{headers:authorization?{Authorization:authorization}:{},redirect:'follow',signal:AbortSignal.timeout(10000)});
+          }
+          function handshake(root,authorization,expected){
+            return new Promise((resolve,reject)=>{
+              const socket=new WebSocket(root.replace('http:','ws:')+'/websockify',['binary'],{
+                headers:authorization?{Authorization:authorization}:{},
+                origin:root,handshakeTimeout:10000,followRedirects:false
+              });
+              let done=false, upgraded=false, bytes=Buffer.alloc(0);
+              const timer=setTimeout(()=>finish(new Error('WebSocket/RFB timeout')),15000);
+              function finish(error){
+                if(done)return; done=true; clearTimeout(timer);
+                socket.terminate();
+                error?reject(error):resolve();
+              }
+              socket.on('unexpected-response',(req,res)=>{
+                const status=res.statusCode, challenge=res.headers['www-authenticate'];
+                res.resume();
+                req.destroy();
+                if(status!==expected || expected===101 || !/^Basic /i.test(challenge||'')){
+                  finish(new Error('unexpected WebSocket HTTP '+status+' expected '+expected));return;
+                }
+                console.log('PASS '+root+' WebSocket rejected HTTP '+status);
+                finish();
+              });
+              socket.on('upgrade',res=>{upgraded=res.statusCode===101;});
+              socket.on('message',(data,binary)=>{
+                try{
+                  assert.equal(expected,101);assert.equal(upgraded,true);
+                  assert.equal(socket.protocol,'binary');assert.equal(binary,true);
+                  bytes=Buffer.concat([bytes,Buffer.from(data)]);
+                  if(bytes.length<12)return;
+                  const greeting=bytes.subarray(0,12).toString('ascii');
+                  assert.match(greeting,/^RFB \d{3}\.\d{3}\n$/);
+                  console.log('PASS '+root+' WebSocket HTTP 101 binary; actual RFB greeting '+JSON.stringify(greeting));
+                  finish();
+                }catch(e){finish(e);}
+              });
+              socket.on('error',finish);
+              socket.on('close',()=>{if(!done)finish(new Error('WebSocket closed before expected evidence'));});
+            });
+          }
+          (async()=>{
+            for(const root of ['http://gateway','http://gateway:8081']){
+              for(const credential of [undefined,wrong]){
+                const r=await get(root,credential);
+                assert.equal(r.status,401);
+                assert.match(r.headers.get('www-authenticate')||'',/^Basic /i);
+                await r.arrayBuffer();
+              }
+              let page;
+              for(let i=0;i<20;i++){
+                try{page=await get(root,auth);}catch(e){if(i===19)throw e;await sleep(1000);continue;}
+                if(![502,503,504].includes(page.status))break;
+                await page.arrayBuffer();await sleep(1000);
+              }
+              assert.equal(page.status,200);
+              assert.equal(new URL(page.url).origin,new URL(root).origin);
+              assert.match(page.headers.get('content-type')||'',/text\/html/i);
+              const html=await page.text();
+              assert.match(html,/KasmVNC|noVNC/i);
+              console.log('PASS '+root+' browser UI HTTP 200; missing/wrong Basic HTTP 401');
+              await handshake(root,undefined,401);
+              await handshake(root,wrong,401);
+              await handshake(root,auth,101);
+            }
+            console.log('PASS: both gateway listeners authenticated KasmVNC UI and actual RFB WebSocket; no desktop interaction');
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          # Only fresh CI identities, using the existing authenticated command path.
+          visual_probe() {
+            compose run -T --rm --no-deps bootstrap node - "$1" <<'JS'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          const base='http://gateway:8081/agent-driver/v1';
+          const fixture='http://driver:8080/fixtures/session';
+          async function cmd(cmd,fields={}){
+            const r=await fetch(base+'/commands',{method:'POST',headers:{'X-API-Key':key,'Content-Type':'application/json'},body:JSON.stringify({cmd,...fields}),signal:AbortSignal.timeout(10000)});
+            assert.equal(r.status,200);const j=await r.json();assert.equal(j.ok,true);return j.result;
+          }
+          (async()=>{
+            const seed=process.argv[2]==='seed';
+            const ids=await cmd('containers.list');
+            const stores=[];
+            const activationFailures=[];
+            for(const [container,color,icon,slot] of [['ChatGPT 1','blue','fingerprint','A'],['ChatGPT 2','orange','briefcase','B']]){
+              let id=ids.find(x=>x.name===container), created;
+              if(seed){
+                assert.equal(id,undefined,'Fresh identity required');
+                id=await cmd('containers.ensure',{container,color,icon});
+                created=await cmd('tabs.create',{container,url:fixture+'?slot='+slot,active:true});
+                console.log('Created synthetic tab '+JSON.stringify({container,tabId:created.tabId,url:created.url,status:created.status,active:created.active,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate}));
+                if(slot==='A'){
+                  assert.ok(created.ciControl,'default-store comparison missing');
+                  const control=created.ciControl;
+                  console.log('CONTROL default-store '+JSON.stringify(control));
+                  assert.equal(control.cookieStoreId,'firefox-default');
+                  assert.equal(control.windowId,created.ciCreate.windowId);
+                  assert.notEqual(control.tabId,created.tabId);
+                  assert.equal(control.windowFocused,true);
+                  assert.deepEqual(control.afterCloseIds,control.baselineIds,'Control did not restore previous selection');
+                }
+                assert.ok(created.ciUpdate,'explicit native update missing');
+                assert.equal(created.ciUpdate.tabId,created.tabId);
+                assert.equal(created.ciUpdate.cookieStoreId,id.cookieStoreId);
+                assert.equal(created.ciUpdate.windowId,created.ciCreate.windowId);
+              }
+              assert.ok(id);assert.equal(id.color,color);assert.equal(id.icon,icon);stores.push(id.cookieStoreId);
+              const expected=fixture+'?slot='+slot+(!seed&&slot==='B'?'&visual=1':'');
+              let tabs=[];
+              for(let i=0;i<60;i++){
+                tabs=await cmd('tabs.list',{container});
+                if(tabs.length===1&&tabs[0].url===expected&&tabs[0].status==='complete'&&
+                   tabs[0].cookieStoreId===id.cookieStoreId&&(!created||tabs[0].tabId===created.tabId)&&
+                   (!seed||(tabs[0].active===true&&tabs[0].ciNative?.getActive===true&&tabs[0].ciNative?.queryActive===true&&tabs[0].ciNative?.selectedIds?.length===1&&tabs[0].ciNative.selectedIds[0]===created.tabId)))break;
+                await new Promise(r=>setTimeout(r,500));
+              }
+              assert.equal(tabs.length,1,container+' expected one allowed tab; observed '+JSON.stringify(tabs));
+              const tab=tabs[0];
+              assert.equal(tab.cookieStoreId,id.cookieStoreId);
+              assert.equal(tab.url,expected);
+              assert.equal(tab.status,'complete');
+              if(created)assert.equal(tab.tabId,created.tabId);
+              if(seed) { assert.ok(tab.ciNative,'native diagnostic missing'); console.log('NATIVE '+JSON.stringify({container,tab})); }
+              if(seed){
+                try {
+                assert.equal(tab.active,true,container+' explicit update did not select tab; observed '+JSON.stringify(tab));
+                assert.equal(tab.ciNative.getActive,true);
+                assert.equal(tab.ciNative.queryActive,true);
+                assert.equal(tab.ciNative.windowId,created.ciUpdate.windowId);
+                assert.equal(tab.ciNative.windowFocused,true);
+                assert.deepEqual(tab.ciNative.selectedIds,[created.tabId]);
+                console.log('PASS explicit native activation '+JSON.stringify({container,tabId:tab.tabId,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate,ciNative:tab.ciNative}));
+                } catch (error) {
+                  if (error.code !== 'ERR_ASSERTION') throw error;
+                  activationFailures.push(container);
+                  console.error('FAIL explicit native activation '+JSON.stringify({container,tabId:tab.tabId,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate,ciNative:tab.ciNative,assertion:error.message}));
+                }
+              }
+
+              let read;
+              for(let i=0;i<30;i++){
+                try{read=await cmd('tabs.readText',{container,tabId:tab.tabId});if(read.text.includes('Local storage: '+slot)&&(seed||slot==='A'||read.text.includes('Sent placeholder: graphical marker 014')))break;}catch{}
+                await new Promise(r=>setTimeout(r,500));
+              }
+              assert.ok(read.text.includes('Cookie session: '+slot));
+              assert.ok(read.text.includes('Local storage: '+slot));
+              if(!seed){
+                if(slot==='B')assert.ok(read.text.includes('Sent placeholder: graphical marker 014'));
+                else assert.ok(!read.text.includes('graphical marker 014'));
+              }
+              console.log('PASS '+(seed?'seed':'graphical readback')+' '+JSON.stringify({container,color,icon,cookieStoreId:id.cookieStoreId,tabId:tab.tabId,url:tab.url,slot}));
+            }
+            assert.notEqual(stores[0],stores[1]);
+            assert.equal(activationFailures.length,0,'Explicit native activation failed: '+activationFailures.join(', '));
+          })().catch(e=>{console.error(e.stack);process.exitCode=1;});
+          JS
+          }
+          # Capture X11 evidence even when explicit native selection fails.
+          if visual_probe seed; then seed_rc=0; else seed_rc=$?; fi
+          compose exec -T firefox sh -c 'printf "DISPLAY=%s\\n" "$DISPLAY"; xprop -root _NET_ACTIVE_WINDOW _NET_CLIENT_LIST; xwininfo -root -tree | grep -i firefox || true; for pid in $(pgrep -x firefox-esr || true); do if tr "\\000" "\\n" </proc/$pid/cmdline | grep -Fxq /esr-profile; then printf "ESR profile argument found on pid %s\\n" "$pid"; fi; done' || echo 'X11 diagnostic command failed'
+          # Correlate selected X11 window with the actual Firefox process and report only allowlisted flags.
+          compose exec -T firefox python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          def out(*cmd): return subprocess.check_output(cmd,text=True,timeout=8)
+          wid=re.search(r'0x[0-9a-fA-F]+',out('xprop','-root','_NET_ACTIVE_WINDOW')).group()
+          assert int(wid,16)>0
+          props=out('xprop','-id',wid,'_NET_WM_PID','WM_CLASS')
+          pid=int(re.search(r'_NET_WM_PID[^=]*=\s*(\d+)',props).group(1))
+          args=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+          exe=Path(os.readlink(f'/proc/{pid}/exe')).name
+          flags={name:any(arg.lstrip(b'-').lower()==name.encode() for arg in args[1:]) for name in ['kiosk','headless','private-window','new-window','no-remote']}
+          profile=any(a.lstrip(b'-')==b'profile' and b==b'/esr-profile' for a,b in zip(args,args[1:]))
+          assert 'firefox' in exe.lower() and 'firefox' in props.lower()
+          assert profile, 'Active Firefox process did not use expected isolated profile'
+          print('STARTUP MODE '+json.dumps(dict(window=int(wid,16),pid=pid,exe=exe,profileArgument=profile,flags=flags)),flush=True)
+          PY
+          # This branch tests only the activation causal variable. The full graphical
+          # acceptance remains independently required in the icon-scroll draft.
+          compose exec -T firefox python3 - <<'PY'
+          import json
+          from pathlib import Path
+          prefs=json.loads(Path('/etc/firefox/policies/policies.json').read_text())['policies']['Preferences']
+          listening=[]
+          for p in (Path('/proc/net/tcp'),Path('/proc/net/tcp6')):
+              if p.exists():
+                  for line in p.read_text().splitlines()[1:]:
+                      parts=line.split()
+                      if parts[3]=='0A' and int(parts[1].split(':')[1],16)==2828:
+                          listening.append(parts[1])
+          assert not listening,'Unexpected Marionette listener'
+          print('RUNTIME POLICY FILE '+json.dumps({'preonboarding':prefs.get('browser.preonboarding.enabled'),'marionetteListening':False}),flush=True)
+          PY
+          echo "ACTIVATION CONTROL variant=$CI_ACTIVATION_VARIANT seed_exit=$seed_rc"
+          test "$seed_rc" -eq 0
