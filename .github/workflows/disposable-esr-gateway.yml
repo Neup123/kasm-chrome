@@ -1,4 +1,4 @@
-name: Disposable ESR graphical container acceptance
+name: Disposable ESR preonboarding activation control
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,9 +6,15 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-activation-default-store-control' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-preonboarding-control' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, preonboarding-disabled]
+    env:
+      CI_ACTIVATION_VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -21,7 +27,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python3 -m pip install 'PyYAML==6.0.3'
           work=$(mktemp -d)
-          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$CI_ACTIVATION_VARIANT"
           export SERVICE_HEX_64_ACCEPTANCEAPI=$(openssl rand -hex 32)
           export SERVICE_PASSWORD_ACCEPTANCEVNC=$(openssl rand -hex 16)
           export ACCEPTANCE_CI_FIXTURE=1
@@ -119,7 +125,23 @@ jobs:
           assert s.count(old)==1
           p.write_text(s.replace(old,new))
           PY
+          # Single experimental variable; no privileged browser automation startup.
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          p=Path('firefox/policies.json')
+          data=json.loads(p.read_text())
+          prefs=data['policies']['Preferences']
+          variant=os.environ['CI_ACTIVATION_VARIANT']
+          assert variant in ('baseline','preonboarding-disabled')
+          assert 'browser.preonboarding.enabled' not in prefs
+          if variant=='preonboarding-disabled':
+              prefs['browser.preonboarding.enabled']={'Value':False,'Status':'locked'}
+              p.write_text(json.dumps(data,indent=2)+'\n')
+          print('PREFERENCE CONTROL '+json.dumps({'variant':variant,'configured':prefs.get('browser.preonboarding.enabled')}))
+          PY
           compose build firefox driver gateway bootstrap
+          docker image inspect kasmweb/firefox:1.18.0-rolling-weekly --format 'BASE IMAGE {{json .RepoDigests}}'
           compose up -d --no-build init firefox driver gateway
           compose exec -T gateway nginx -v
           compose exec -T firefox firefox-esr --version
@@ -364,193 +386,21 @@ jobs:
           assert profile, 'Active Firefox process did not use expected isolated profile'
           print('STARTUP MODE '+json.dumps(dict(window=int(wid,16),pid=pid,exe=exe,profileArgument=profile,flags=flags)),flush=True)
           PY
-          test "$seed_rc" -eq 0
-          # Install the maintained browser test client at build time only.
-          docker build -t "$project-playwright" - <<'DOCKER'
-          FROM python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-          ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
-          RUN set -eu; \
-              pip install --no-cache-dir playwright==1.56.0; \
-              useradd --create-home --uid 1000 pwuser; \
-              if python -m playwright install --with-deps chromium; then \
-                chmod -R a+rX /opt/pw-browsers; \
-                echo bundled >/opt/browser-source; \
-              else \
-                apt-get update; \
-                apt-get install -y --no-install-recommends chromium; \
-                test -x /usr/bin/chromium; \
-                echo system >/opt/browser-source; \
-              fi; \
-              test -s /opt/browser-source; \
-              apt-get update; apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
-              rm -rf /var/lib/apt/lists/*
-          DOCKER
-          mkdir -p "$RUNNER_TEMP/kasm-visual-evidence"
-          chmod 0777 "$RUNNER_TEMP/kasm-visual-evidence"
-          # The actual served Kasm/noVNC client, not a second RFB implementation.
-          docker run --rm -i --init --user pwuser --cap-drop ALL \
-            --security-opt no-new-privileges --shm-size=512m \
-            --network "${project}_acceptance-front" \
-            --mount "type=bind,src=$RUNNER_TEMP/kasm-visual-evidence,dst=/evidence" \
-            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY'
-          import base64, csv, hashlib, io, json, os, subprocess
+          # This branch tests only the activation causal variable. The full graphical
+          # acceptance remains independently required in the icon-scroll draft.
+          compose exec -T firefox python3 - <<'PY'
+          import json
           from pathlib import Path
-          from playwright.sync_api import sync_playwright
-          # OCR is limited to the remote canvas: native Firefox chrome is not a DOM
-          # in the outer browser. No OCR of live sessions or credentials.
-          def words(canvas):
-              encoded=canvas.evaluate("""c => {
-                  const d=document.createElement('canvas');
-                  d.width=c.width*2; d.height=c.height*2;
-                  d.getContext('2d').drawImage(c,0,0,d.width,d.height);
-                  return d.toDataURL('image/png').split(',')[1];
-              }""")
-              result=subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],
-                  input=base64.b64decode(encoded),capture_output=True,check=True)
-              rows=csv.DictReader(io.StringIO(result.stdout.decode()),delimiter='\t')
-              lines={}
-              for r in rows:
-                  if not r['text'].strip(): continue
-                  key=tuple(r[k] for k in ('block_num','par_num','line_num'))
-                  lines.setdefault(key,[]).append(r)
-              return list(lines.values())
-          def locate(lines, phrase):
-              target=phrase.lower().split()
-              for line in lines:
-                  tokens=[r['text'].lower() for r in line]
-                  for i in range(len(tokens)-len(target)+1):
-                      if tokens[i:i+len(target)]!=target: continue
-                      hit=line[i:i+len(target)]
-                      x=min(int(r['left']) for r in hit)/2
-                      y=min(int(r['top']) for r in hit)/2
-                      right=max(int(r['left'])+int(r['width']) for r in hit)/2
-                      bottom=max(int(r['top'])+int(r['height']) for r in hit)/2
-                      return (x,y,right,bottom)
-              raise AssertionError('Visible label missing: '+phrase+'; OCR lines: '+str([' '.join(r['text'] for r in l) for l in lines]))
-          def click_label(page,canvas,box):
-              bounds=canvas.bounding_box()
-              size=canvas.evaluate('c => [c.width,c.height]')
-              x=(box[0]+box[2])/2; y=(box[1]+box[3])/2
-              page.mouse.click(bounds['x']+x*bounds['width']/size[0],
-                               bounds['y']+y*bounds['height']/size[1])
-          def navigate(page,url):
-              page.keyboard.press('Control+l')
-              page.keyboard.type(url,delay=15)
-              page.keyboard.press('Enter')
-          def mask(canvas,box,rgb):
-              # Match the actual Mozilla color next to the OCR-located row label.
-              points=canvas.evaluate("""(c,a) => {
-                  const [box,rgb]=a, x0=Math.max(0,Math.floor(box[0]-42)),
-                      x1=Math.floor(box[0]-2), cy=(box[1]+box[3])/2,
-                      y0=Math.max(0,Math.floor(cy-18)), y1=Math.min(c.height,Math.ceil(cy+18));
-                  const data=c.getContext('2d').getImageData(x0,y0,x1-x0,y1-y0).data, out=[];
-                  for(let y=0;y<y1-y0;y++)for(let x=0;x<x1-x0;x++){
-                      const i=(y*(x1-x0)+x)*4;
-                      if(Math.max(...rgb.map((v,k)=>Math.abs(v-data[i+k])))<=24)out.push([x,y]);
-                  }
-                  return out;
-              }""",[box,rgb])
-              assert len(points)>=12, 'Expected icon color missing near visible row'
-              x=min(p[0] for p in points); y=min(p[1] for p in points)
-              return {(p[0]-x,p[1]-y) for p in points}
-          def similarity(a,b):
-              return len(a&b)/len(a|b)
-          def visual(page,canvas):
-              # Real pointer and keyboard events travel through the served noVNC client.
-              click_label(page,canvas,(640,400,640,400))
-              navigate(page,'http://driver:8080/fixtures/session?slot=B&visual=1')
-              page.wait_for_timeout(2500)
-              labels=words(canvas)
-              click_label(page,canvas,locate(labels,'Textarea composer'))
-              page.keyboard.type('graphical marker 014',delay=35)
-              click_label(page,canvas,locate(labels,'Send placeholder'))
-              page.wait_for_timeout(700)
-              canvas.screenshot(path='/evidence/fixture-graphical.png')
-              print('PASS: graphical navigation, label click, keyboard typing and send-button click issued through noVNC; independent readback follows',flush=True)
-              page.keyboard.press('Control+t')
-              navigate(page,'about:preferences#containers')
-              page.wait_for_timeout(3000)
-              labels=words(canvas)
-              personal=locate(labels,'Personal')
-              work=locate(labels,'Work')
-              a=locate(labels,'ChatGPT 1')
-              b=locate(labels,'ChatGPT 2')
-              blue=[55,173,255]; orange=[255,159,0]
-              ma=mask(canvas,a,blue); mb=mask(canvas,b,orange)
-              pa=mask(canvas,personal,blue); wb=mask(canvas,work,orange)
-              sa=similarity(ma,pa); sb=similarity(mb,wb); cross=similarity(ma,mb)
-              assert sa>=0.65 and sb>=0.65 and cross<0.9, (sa,sb,cross)
-              png=canvas.screenshot(path='/evidence/firefox-containers.png')
-              print('PASS: native Firefox container rows '+json.dumps({'ChatGPT 1':{'color':'blue','icon':'fingerprint','pixels':len(ma),'referenceSimilarity':sa},'ChatGPT 2':{'color':'orange','icon':'briefcase','pixels':len(mb),'referenceSimilarity':sb},'crossSimilarity':cross,'pngSha256':hashlib.sha256(png).hexdigest()}),flush=True)
-          pw = os.environ['SERVICE_PASSWORD_ACCEPTANCEVNC']
-          # CI-only HTTP origins emulate secure-context browser APIs; no external TLS claim.
-          origins = ['http://gateway', 'http://gateway:8081']
-          with sync_playwright() as p:
-              source = Path('/opt/browser-source').read_text().strip()
-              assert source in ('bundled', 'system')
-              print('Browser installation source: ' + source, flush=True)
-              browser = p.chromium.launch(executable_path='/usr/bin/chromium' if source == 'system' else None, args=[
-                  '--unsafely-treat-insecure-origin-as-secure=' + ','.join(origins)])
-              print('Chromium ' + browser.version, flush=True)
-              for root in origins:
-                  context = browser.new_context(
-                      http_credentials={'username':'kasm_user','password':pw,'origin':root},
-                      viewport={'width':1280,'height':800})
-                  page = context.new_page()
-                  sockets = []
-                  page.on('websocket', lambda ws: sockets.append(ws.url))
-                  response = page.goto(root + '/?autoconnect=1&encrypt=0&video_rendering_mode=canvas2d',
-                                       wait_until='domcontentloaded', timeout=30000)
-                  assert response.status == 200
-                  try:
-                      page.wait_for_function(
-                          "() => document.documentElement.classList.contains('noVNC_connected')",
-                          timeout=60000)
-                      sample = page.wait_for_function("""() => {
-                          const c = document.querySelector('#noVNC_container canvas');
-                          if (!c || c.width < 320 || c.height < 200) return false;
-                          const ctx = c.getContext('2d');
-                          if (!ctx) return false;
-                          const data = ctx.getImageData(0,0,c.width,c.height).data;
-                          const colors = new Set();
-                          let opaque = 0, count = 0;
-                          for (let i=0; i<data.length; i+=64) {
-                              count++;
-                              if(data[i+3]===255) {
-                                  opaque++;
-                                  colors.add((data[i]<<16)|(data[i+1]<<8)|data[i+2]);
-                              }
-                          }
-                          if (opaque < count*0.9 || colors.size < 32) return false;
-                          return {width:c.width,height:c.height,opaqueSamples:opaque,
-                                  samples:count,distinctColors:colors.size};
-                      }""", timeout=60000).json_value()
-                      assert any(u == root.replace('http:', 'ws:') + '/websockify' for u in sockets), 'Expected gateway WebSocket absent'
-                      png = page.locator('#noVNC_container canvas').first.screenshot(timeout=10000)
-                      assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png)>1024
-                      assert page.evaluate("document.documentElement.classList.contains('noVNC_connected')")
-                      print('PASS ' + root + ' actual noVNC connected; framebuffer ' +
-                            json.dumps(sample) + '; canvas PNG bytes=' + str(len(png)) +
-                            ' sha256=' + hashlib.sha256(png).hexdigest(), flush=True)
-                      if root.endswith(':8081'):
-                          visual(page,page.locator('#noVNC_container canvas').first)
-                  except Exception:
-                      # Only bounded, non-secret diagnostics; no page dump or credential values.
-                      print('FAIL ' + root + ' connected=' + str(page.evaluate(
-                          "document.documentElement.classList.contains('noVNC_connected')")) +
-                          ' canvas_count=' + str(page.locator('#noVNC_container canvas').count()) +
-                          ' websocket_count=' + str(len(sockets)), flush=True)
-                      raise
-                  finally:
-                      context.close()
-              browser.close()
-          print('PASS: both gateway listeners completed actual noVNC RFB session and rendered desktop framebuffer', flush=True)
+          prefs=json.loads(Path('/etc/firefox/policies/policies.json').read_text())['policies']['Preferences']
+          listening=[]
+          for p in (Path('/proc/net/tcp'),Path('/proc/net/tcp6')):
+              if p.exists():
+                  for line in p.read_text().splitlines()[1:]:
+                      parts=line.split()
+                      if parts[3]=='0A' and int(parts[1].split(':')[1],16)==2828:
+                          listening.append(parts[1])
+          assert not listening,'Unexpected Marionette listener'
+          print('RUNTIME POLICY FILE '+json.dumps({'preonboarding':prefs.get('browser.preonboarding.enabled'),'marionetteListening':False}),flush=True)
           PY
-          visual_probe verify
-          echo 'PASS: graphical input independently verified in named fixture B; fixture A unchanged'
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: disposable-graphical-container-evidence
-          path: ${{ runner.temp }}/kasm-visual-evidence/*.png
-          if-no-files-found: error
-          retention-days: 7
+          echo "ACTIVATION CONTROL variant=$CI_ACTIVATION_VARIANT seed_exit=$seed_rc"
+          test "$seed_rc" -eq 0
