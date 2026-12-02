@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-effective-chrome-selection' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-graphical-trusted-fixture' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -131,6 +131,38 @@ jobs:
           assert s.count(old)==1
           s=s.replace(old,old+' python3-venv')
           p.write_text(s+'\nUSER root\nRUN python3 -m venv /opt/ci-marionette && /opt/ci-marionette/bin/pip install --no-cache-dir marionette-driver==3.8.0\nUSER 1000\n')
+          PY
+          # Give only the visual synthetic fixture deterministic rendered control targets.
+          # The production source files are not changed; these edits exist only in the CI build context.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('driver/server.js')
+          s=p.read_text()
+          old='<main><h1>Container isolation fixture</h1>'
+          new="""${url.searchParams.get('visual')==='1' ? '<style>main{font:18px sans-serif;margin:12px}h1,p{margin:8px 0}label{display:block}#composer{display:block;box-sizing:border-box;width:360px;height:76px;background:#12d4b8;color:#000;border:2px solid #222}#rich-composer{min-height:24px}#send{display:block;width:220px;height:54px;background:#e53e8f;color:#000;border:2px solid #222}</style>' : ''}<main><h1>Container isolation fixture</h1>"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old='<p id="events">Input events: 0</p>'
+          new=old+"""<p id="ci-trusted">Trusted composer pointer: 0; input: 0; send pointer: 0; click: 0; untrusted: 0</p>"""
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          p=Path('driver/fixture.js')
+          p.write_text(p.read_text()+"""
+          ;(() => {
+            if (new URLSearchParams(location.search).get('visual') !== '1') return;
+            const counts={pointer:0,input:0,sendPointer:0,click:0,untrusted:0};
+            const output=document.getElementById('ci-trusted');
+            const record=(id,event,key) => document.getElementById(id).addEventListener(event,e=>{
+              counts[e.isTrusted?key:'untrusted']++;
+              output.textContent='Trusted composer pointer: '+counts.pointer+'; input: '+counts.input+
+                '; send pointer: '+counts.sendPointer+'; click: '+counts.click+'; untrusted: '+counts.untrusted;
+            });
+            record('composer','pointerdown','pointer');
+            record('composer','input','input');
+            record('send','pointerdown','sendPointer');
+            record('send','click','click');
+          })();
+          """)
           PY
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
@@ -347,7 +379,14 @@ jobs:
               assert.ok(read.text.includes('Cookie session: '+slot));
               assert.ok(read.text.includes('Local storage: '+slot));
               if(!seed){
-                if(slot==='B')assert.ok(read.text.includes('Sent placeholder: graphical marker 014'));
+                if(slot==='B'){
+                  assert.ok(read.text.includes('Sent placeholder: graphical marker 014'));
+                  const trusted=read.text.match(/Trusted composer pointer: (\d+); input: (\d+); send pointer: (\d+); click: (\d+); untrusted: (\d+)/);
+                  assert.ok(trusted,'Missing independent trusted DOM event readback');
+                  const counts=trusted.slice(1).map(Number);
+                  assert.ok(counts[0]>=1&&counts[1]>=1&&counts[2]>=1&&counts[3]>=1&&counts[4]===0, JSON.stringify(counts));
+                  console.log('PASS trusted DOM input '+JSON.stringify({container,tabId:tab.tabId,counts}));
+                }
                 else assert.ok(!read.text.includes('graphical marker 014'));
               }
               console.log('PASS '+(seed?'seed':'graphical readback')+' '+JSON.stringify({container,color,icon,cookieStoreId:id.cookieStoreId,tabId:tab.tabId,url:tab.url,slot}));
@@ -505,11 +544,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/kasm-visual-evidence"
           chmod 0777 "$RUNNER_TEMP/kasm-visual-evidence"
           # The actual served Kasm/noVNC client, not a second RFB implementation.
+          gui_rc=0
           docker run --rm -i --init --user pwuser --cap-drop ALL \
             --security-opt no-new-privileges --shm-size=512m \
             --network "${project}_acceptance-front" \
             --mount "type=bind,src=$RUNNER_TEMP/kasm-visual-evidence,dst=/evidence" \
-            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY'
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - <<'PY' || gui_rc=$?
           import base64, csv, hashlib, io, json, os, subprocess
           from pathlib import Path
           from playwright.sync_api import sync_playwright
@@ -572,15 +612,35 @@ jobs:
               return {(p[0]-x,p[1]-y) for p in points}
           def similarity(a,b):
               return len(a&b)/len(a|b)
+          def color_box(page,canvas,rgb):
+              # Find the actual painted control pixels, not guessed viewport coordinates.
+              for _ in range(40):
+                  box=canvas.evaluate("""(c,rgb) => {
+                      const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
+                      let x0=w,y0=h,x1=-1,y1=-1,n=0;
+                      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+                          const i=4*(y*w+x);
+                          if(d[i+3]!==255 || Math.max(...rgb.map((v,k)=>Math.abs(v-d[i+k])))>18)continue;
+                          x0=Math.min(x,x0);x1=Math.max(x,x1);y0=Math.min(y,y0);y1=Math.max(y,y1);n++;
+                      }
+                      const width=x1-x0+1,height=y1-y0+1;
+                      if(n<1800 || width<75 || height<20 || n/(width*height)<0.6)return null;
+                      return {bounds:[x0,y0,x1,y1],width,height,count:n};
+                  }""",rgb)
+                  if box:
+                      print('COLOR TARGET '+json.dumps({'rgb':rgb,**box}),flush=True)
+                      return tuple(box['bounds'])
+                  page.wait_for_timeout(250)
+              raise AssertionError('Rendered synthetic control color missing: '+str(rgb))
           def visual(page,canvas):
               # Real pointer and keyboard events travel through the served noVNC client.
               click_label(page,canvas,(640,400,640,400))
               navigate(page,'http://driver:8080/fixtures/session?slot=B&visual=1')
               page.wait_for_timeout(2500)
-              labels=words(canvas)
-              click_label(page,canvas,locate(labels,'Textarea composer'))
+              canvas.focus()
+              click_label(page,canvas,color_box(page,canvas,[18,212,184]))
               page.keyboard.type('graphical marker 014',delay=35)
-              click_label(page,canvas,locate(labels,'Send placeholder'))
+              click_label(page,canvas,color_box(page,canvas,[229,62,143]))
               page.wait_for_timeout(700)
               canvas.screenshot(path='/evidence/fixture-graphical.png')
               print('PASS: graphical navigation, label click, keyboard typing and send-button click issued through noVNC; independent readback follows',flush=True)
@@ -663,9 +723,13 @@ jobs:
               browser.close()
           print('PASS: both gateway listeners completed actual noVNC RFB session and rendered desktop framebuffer', flush=True)
           PY
-          visual_probe verify
-          echo 'PASS: graphical input independently verified in named fixture B; fixture A unchanged'
+          readback_rc=0
+          visual_probe verify || readback_rc=$?
+          if [ "$readback_rc" -eq 0 ]; then echo 'PASS: graphical input independently verified in named fixture B; fixture A unchanged'; fi
+          test "$readback_rc" -eq 0
+          test "$gui_rc" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: disposable-graphical-container-evidence
           path: ${{ runner.temp }}/kasm-visual-evidence/*.png
