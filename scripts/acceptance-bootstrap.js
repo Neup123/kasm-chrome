@@ -1,6 +1,9 @@
 'use strict';
 const fs=require('node:fs');
 const assert=require('node:assert/strict');
+const {version: expectedVersion}=require('/extension-manifest.json');
+assert.ok(typeof expectedVersion==='string' && /^\d+(?:\.\d+)+$/.test(expectedVersion),
+  'Invalid reviewed extension version');
 const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
 const root='http://gateway:8081';
 const base=root+'/agent-driver/v1';
@@ -20,16 +23,16 @@ async function main(){
   for(let i=0;i<120;i++){
     try{
       const r=await req('/status');
-      if(r.body.result?.bridge?.state==='ready'&&r.body.result.bridge.extensionVersion==='0.1.3'){ready=true;break;}
+      if(r.body.result?.bridge?.state==='ready'&&r.body.result.bridge.extensionVersion===expectedVersion){ready=true;break;}
     }catch{}
     await new Promise(r=>setTimeout(r,1000));
   }
-  assert.ok(ready,'Signed 0.1.3 bridge not ready');
+  assert.ok(ready,'Reviewed extension '+expectedVersion+' bridge not ready');
   assert.equal((await req('/status',null,false)).status,401);
   assert.equal((await req('',null,false)).status,401);
-  assert.equal((await req('')).body.result?.bridge?.extensionVersion,'0.1.3');
+  assert.equal((await req('')).body.result?.bridge?.extensionVersion,expectedVersion);
   assert.equal((await fetch(root+'/',{redirect:'manual'})).status,401);
-  console.log('PASS: gateway browser and driver reject unauthenticated access; authenticated 0.1.3 bridge ready');
+  console.log('PASS: gateway browser and driver reject unauthenticated access; authenticated '+expectedVersion+' bridge ready');
   const container='Kasm Release Acceptance';
   const identity=await cmd('containers.ensure',{container});
   const tabs=await cmd('tabs.list',{container});
