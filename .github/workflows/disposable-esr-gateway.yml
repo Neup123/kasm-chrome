@@ -1,4 +1,4 @@
-name: Disposable ESR recommended preferences activation control
+name: Disposable ESR startup focus and milestone control
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,13 +6,13 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-recommended-prefs-control' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-startup-focus-control' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        variant: [recommended, no-recommended]
+        variant: [baseline, focus-only, milestone-only]
     env:
       CI_ACTIVATION_VARIANT: ${{ matrix.variant }}
     steps:
@@ -138,17 +138,19 @@ jobs:
           s=s.replace(old,old+' python3-venv')
           p.write_text(s+'\nUSER root\nRUN python3 -m venv /opt/ci-marionette && /opt/ci-marionette/bin/pip install --no-cache-dir marionette-driver==3.8.0\nUSER 1000\n')
           PY
-          # One controlled startup preference, initialized before the fresh profile is used.
+          # Disable the recommended bundle in every variant; vary only a non-consent-related preference.
           python3 - <<'PY'
-          import os
+          import json, os, shlex
           from pathlib import Path
           variant=os.environ['CI_ACTIVATION_VARIANT']
-          assert variant in ('recommended','no-recommended')
-          value='true' if variant=='recommended' else 'false'
+          assert variant in ('baseline','focus-only','milestone-only')
+          prefs={'remote.prefs.recommended':False}
+          if variant=='focus-only': prefs['focusmanager.testmode']=True
+          if variant=='milestone-only': prefs['browser.startup.homepage_override.mstone']='ignore'
+          lines=['user_pref('+json.dumps(k)+', '+json.dumps(v)+');' for k,v in prefs.items()]
           p=Path('firefox/Dockerfile.esr')
-          s=p.read_text()
-          p.write_text(s+'\nUSER root\nRUN printf \'%s\\n\' \'user_pref("remote.prefs.recommended", '+value+');\' > /esr-profile/user.js && chown 1000:1000 /esr-profile/user.js && chmod 0600 /esr-profile/user.js\nUSER 1000\n')
-          print('RECOMMENDED CONTROL '+variant+' configured='+value)
+          p.write_text(p.read_text()+'\nUSER root\nRUN printf '+shlex.quote('%s\n'.replace('\n','\\n'))+' '+' '.join(map(shlex.quote,lines))+' > /esr-profile/user.js && chown 1000:1000 /esr-profile/user.js && chmod 0600 /esr-profile/user.js\nUSER 1000\n')
+          print('STARTUP CONTROL '+json.dumps({'variant':variant,'prefs':prefs}))
           PY
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
@@ -398,8 +400,8 @@ jobs:
           # Probe the same existing browser after the original native activation gate.
           # Fixed local-only script; no arbitrary script endpoint and no production use.
           chrome_rc=0
-          compose exec -T firefox /opt/ci-marionette/bin/python - <<'PY' || chrome_rc=$?
-          import json, time, socket
+          compose exec -T -e CI_ACTIVATION_VARIANT="$CI_ACTIVATION_VARIANT" firefox /opt/ci-marionette/bin/python - <<'PY' || chrome_rc=$?
+          import json, time, socket, os
           from pathlib import Path
           from marionette_driver.marionette import Marionette
           # Refuse non-loopback listeners for the privileged test protocol.
@@ -459,11 +461,29 @@ jobs:
           """,script_args=[prefs])
           print('EFFECTIVE CHROME '+json.dumps(evidence,sort_keys=True),flush=True)
           assert evidence['activePolicyNames'] is not None, 'Active policy enumeration unavailable'
-          configured=Path('/esr-profile/user.js').read_text().strip()
-          expected='true' if configured=='user_pref("remote.prefs.recommended", true);' else 'false'
-          assert configured in ('user_pref("remote.prefs.recommended", true);','user_pref("remote.prefs.recommended", false);')
-          assert evidence['prefs']['remote.prefs.recommended']['value']==(expected=='true'), 'Effective control preference differs'
-          print('RECOMMENDED EFFECTIVE '+expected+' applied='+str(evidence['prefs']['remote.prefs.recommended.applied']['value']),flush=True)
+          variant=os.environ.get('CI_ACTIVATION_VARIANT')
+          # The host passes only the allowlisted variant name, never credentials.
+          assert variant in ('baseline','focus-only','milestone-only')
+          actual=evidence['prefs']
+          assert actual['remote.prefs.recommended']['value'] is False
+          assert actual['remote.prefs.recommended.applied']['value'] is not True
+          assert actual['termsofuse.bypassNotification']['value'] is False
+          assert actual['focusmanager.testmode']['value']==(variant=='focus-only')
+          if variant=='milestone-only':
+              assert actual['browser.startup.homepage_override.mstone']['value']=='ignore'
+          print('STARTUP EFFECTIVE '+json.dumps({'variant':variant,'focus':actual['focusmanager.testmode']['value'],'milestone':actual['browser.startup.homepage_override.mstone']['value'],'touBypass':actual['termsofuse.bypassNotification']['value']}),flush=True)
+          # Inspect only browser-chrome metadata and visible dialog IDs/allowlisted internal URLs.
+          # No dialog dismissal, acceptance, click, consent or preference writes.
+          blockers=m.execute_script(common+r"""
+            const doc=w.document;
+            const kind=u=>{const s=String(u||'');if(/^about:[a-z0-9-]+(?:[?#]|$)/i.test(s))return s.split(/[?#]/)[0];if(/^chrome:\/\/[^?#]+/i.test(s))return s.split(/[?#]/)[0];return s.startsWith(base)?'fixture':(s?'other':'empty');};
+            const visible=e=>!!e&&e.getClientRects().length>0&&w.getComputedStyle(e).visibility==='visible'&&w.getComputedStyle(e).display!=='none';
+            const dialogElements=Array.from(doc.querySelectorAll('dialog,[role="dialog"],[role="alertdialog"],.dialogOverlay,.dialogBox')).filter(visible).slice(0,24).map(e=>({tag:e.localName,id:e.id||null,role:e.getAttribute('role'),open:!!e.open,ariaModal:e.getAttribute('aria-modal')}));
+            const frames=Array.from(doc.querySelectorAll('browser,iframe')).filter(visible).slice(0,24).map(e=>({id:e.id||null,uri:kind(e.currentURI?.spec||e.getAttribute('src')),type:e.getAttribute('type')}));
+            const focused=doc.activeElement;
+            return {selectedURI:kind(gb.selectedBrowser.currentURI.spec),focusedElement:{tag:focused?.localName,id:focused?.id||null},windowTypes:Array.from(S.wm.getEnumerator(null)).map(x=>({type:x.document.documentElement.getAttribute('windowtype'),uri:kind(x.document.documentURI)})),dialogElements,frames};
+          """)
+          print('STARTUP BLOCKERS '+json.dumps(blockers,sort_keys=True),flush=True)
           assert all(any(t['slot']==s for t in evidence['chrome']['tabs']) for s in ('A','B'))
           outcomes=[]
           for slot in ('A','B'):
@@ -504,8 +524,8 @@ jobs:
             assert.deepEqual(observed[1].native.selectedIds,[observed[1].tabId]);
           })().catch(e=>{console.error(e.stack);process.exitCode=1;});
           JS
+          echo "STARTUP RESULT variant=$CI_ACTIVATION_VARIANT seed_exit=$seed_rc chrome_exit=$chrome_rc readback_exit=$readback_rc"
           test "$chrome_rc" -eq 0
           test "$readback_rc" -eq 0
           # Original explicit activation gate remains independent and mandatory.
-          echo "RECOMMENDED RESULT variant=$CI_ACTIVATION_VARIANT seed_exit=$seed_rc chrome_exit=$chrome_rc readback_exit=$readback_rc"
           test "$seed_rc" -eq 0
