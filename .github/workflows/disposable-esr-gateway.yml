@@ -1,4 +1,4 @@
-name: Disposable ESR gateway and KasmVNC
+name: Disposable ESR combined gateway restart persistence
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-kasmvnc' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-gateway-restart-persistence' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -106,6 +106,7 @@ jobs:
           echo 'PASS: disposable combined 0.1.4 ESR gateway/bootstrap; not deployed acceptance'
           # Reuse the driver's pinned ws dependency in a separate front-only client.
           # No API/managed/profile mounts and no published host port.
+          vnc_probe() {
           image=$(compose images -q driver)
           test -n "$image"
           docker run --rm -i --network "${project}_acceptance-front" \
@@ -187,3 +188,88 @@ jobs:
             console.log('PASS: both gateway listeners authenticated KasmVNC UI and actual RFB WebSocket; no desktop interaction');
           })().catch(e=>{console.error(e.message);process.exitCode=1;});
           JS
+          }
+          vnc_probe
+          # Reuse the repository's existing real ESR storage/command smoke test.
+          # Adapt its transport to the actual gateway and keep all fixture tabs in background.
+          # Never interact with Firefox startup chrome, terms, consent or data collection choices.
+          python3 - "$work/gateway-smoke.js" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path('scripts/esr-smoke.js').read_text()
+          def replace(old,new):
+              global s
+              assert s.count(old)==1,old
+              s=s.replace(old,new)
+          replace("const base = 'http://127.0.0.1:8080/agent-driver/v1';","const base = 'http://gateway:8081/agent-driver/v1';")
+          replace("    const tabs=await command('tabs.create',{container:a.name,url:fixture});","    const tabs=await command('tabs.create',{container:a.name,url:fixture,active:false});")
+          replace("    const tabsB=await command('tabs.create',{container:b.name,url:fixture});","    const tabsB=await command('tabs.create',{container:b.name,url:fixture,active:false});")
+          replace("url:fixture+'?slot=A'","url:fixture+'?slot=A',active:false")
+          replace("url:fixture+'?slot=B'","url:fixture+'?slot=B',active:false")
+          replace("    console.log('PASS: persistent isolation after restart');", """    assert.equal(tabs.cookieStoreId,a.cookieStoreId);
+              assert.equal(tabsB.cookieStoreId,b.cookieStoreId);
+              assert.equal(tabs.url,fixture);
+              assert.equal(tabsB.url,fixture);
+              const wrong=await request('/commands',{cmd:'tabs.readText',container:b.name,tabId:tabs.tabId});
+              assert.equal(wrong.body.error?.code,'CONTAINER_MISMATCH');
+              await command('tabs.close',{container:a.name,tabId:tabs.tabId});
+              await command('tabs.close',{container:b.name,tabId:tabsB.tabId});
+              console.log('PASS: persistent isolation after restart, bare URLs, exact identities, wrong-context rejection');
+          """)
+          replace("  console.log('PASS: API authentication');", """  for(const port of ['',':8081']){
+              const root='http://gateway'+port;
+              const status=await fetch(root+'/agent-driver/v1/status',{headers:{'X-API-Key':key},signal:AbortSignal.timeout(10000)});
+              assert.equal(status.status,200);
+              assert.equal((await status.json()).result.bridge.extensionVersion,process.argv[2]);
+              for(const headers of [{},{'X-API-Key':'incorrect-synthetic'}]){
+                const denied=await fetch(root+'/agent-driver/v1/status',{headers});
+                assert.equal(denied.status,401);
+              }
+              for(const path of ['/ws','/fixtures/session','/healthz']){
+                const denied=await fetch(root+path,{headers:{'X-API-Key':key},redirect:'manual'});
+                assert.equal(denied.status,401);
+              }
+            }
+            console.log('PASS: API authentication and private route denial on both gateway listeners');""")
+          # Do not send a keyboard event, even to synthetic fixture content, in this distinct test.
+          replace("  await command('tabs.key',{container:a.name,tabId:ta.tabId,key:'Escape'});\n  await read(a.name,ta.tabId,'Key event: Escape');\n","")
+          replace("PASS: synthetic key event and ChatGPT-only guard through real Firefox","PASS: ChatGPT-only guard through real Firefox")
+          replace("  console.log('PASS: independent cookies and localStorage');","""  for(const id of [a,b]){
+              const tabs=await command('tabs.list',{container:id.name});
+              assert.ok(tabs.length===1&&tabs[0].url===fixture&&tabs[0].cookieStoreId===id.cookieStoreId,'Seed URLs must be removed before restarts');
+            }
+            console.log('PASS: independent cookies and localStorage, seed URLs removed');""")
+          Path(sys.argv[1]).write_text(s)
+          PY
+          # Inspect only non-secret container metadata and confirm each actual restart.
+          profile_mount() {
+            local cid
+            cid=$(compose ps -q firefox)
+            docker inspect --format '{{range .Mounts}}{{if eq .Destination "/esr-profile"}}{{.Name}}{{end}}{{end}}' "$cid"
+          }
+          original_profile=$(profile_mount)
+          test "$original_profile" = "$project"_acceptance-profile
+          smoke() {
+            compose exec -T driver node - 0.1.4 "$@" < "$work/gateway-smoke.js"
+          }
+          echo 'RESTART PHASE seed'
+          smoke
+          compose exec -T firefox sh -c 'test -f /esr-profile/containers.json && test -f /esr-profile/cookies.sqlite'
+          # Existing ESR smoke harness uses a 15-second durability interval.
+          sleep 15
+          for service in driver firefox gateway; do
+            cid=$(compose ps -q "$service")
+            test -n "$cid"
+            started=$(docker inspect --format '{{.State.StartedAt}}' "$cid")
+            echo "RESTART PHASE $service"
+            compose restart -t 30 "$service"
+            test "$(compose ps -q "$service")" = "$cid"
+            restarted=$(docker inspect --format '{{.State.StartedAt}}' "$cid")
+            test "$started" != "$restarted"
+            test "$(profile_mount)" = "$original_profile"
+            echo "RESTART RECEIPT service=$service container=$cid previous=$started current=$restarted profile=$original_profile"
+            smoke --after-restart
+            vnc_probe
+            echo "PASS: combined gateway recovery after $service restart"
+          done
+          echo 'PASS: combined five-service gateway restart and isolated fixture persistence; foreground activation and consent not tested'
