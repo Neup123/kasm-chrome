@@ -571,7 +571,7 @@ jobs:
                   key=tuple(r[k] for k in ('block_num','par_num','line_num'))
                   lines.setdefault(key,[]).append(r)
               return list(lines.values())
-          def locate(lines, phrase):
+          def locate(lines, phrase, row_x=None):
               target=phrase.lower().split()
               for line in lines:
                   tokens=[r['text'].lower() for r in line]
@@ -582,6 +582,7 @@ jobs:
                       y=min(int(r['top']) for r in hit)/2
                       right=max(int(r['left'])+int(r['width']) for r in hit)/2
                       bottom=max(int(r['top'])+int(r['height']) for r in hit)/2
+                      if row_x is not None and abs(x-row_x)>24: continue
                       return (x,y,right,bottom)
               raise AssertionError('Visible label missing: '+phrase+'; OCR lines: '+str([' '.join(r['text'] for r in l) for l in lines]))
           def click_label(page,canvas,box):
@@ -653,12 +654,18 @@ jobs:
               bounds=canvas.bounding_box()
               # Scroll the actual remote settings content, not the outer browser DOM.
               page.mouse.move(bounds['x']+bounds['width']*0.78,bounds['y']+bounds['height']*0.75)
+              row_x=None
               for step in range(13):
                   labels=words(canvas)
+                  if row_x is None:
+                      try: row_x=locate(labels,'Work')[0]
+                      except AssertionError: pass
+                  if row_x is None: raise AssertionError('Reference Work row not located')
+                  print('ICON ROW COLUMN '+str(row_x),flush=True)
                   for name,rgb in expected.items():
                       if name in captured: continue
                       try:
-                          box=locate(labels,name)
+                          box=locate(labels,name,row_x)
                       except AssertionError:
                           continue
                       # Reject cropped rows; retry on another viewport.
