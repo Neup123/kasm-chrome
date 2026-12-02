@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-graphical-trusted-fixture' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-native-icon-scroll' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -647,15 +647,39 @@ jobs:
               page.keyboard.press('Control+t')
               navigate(page,'about:preferences#containers')
               page.wait_for_timeout(3000)
-              labels=words(canvas)
-              personal=locate(labels,'Personal')
-              work=locate(labels,'Work')
-              a=locate(labels,'ChatGPT 1')
-              b=locate(labels,'ChatGPT 2')
               blue=[55,173,255]; orange=[255,159,0]
-              ma=mask(canvas,a,blue); mb=mask(canvas,b,orange)
-              pa=mask(canvas,personal,blue); wb=mask(canvas,work,orange)
+              expected={'Personal':blue,'Work':orange,'ChatGPT 1':blue,'ChatGPT 2':orange}
+              captured={}
+              bounds=canvas.bounding_box()
+              # Scroll the actual remote settings content, not the outer browser DOM.
+              page.mouse.move(bounds['x']+bounds['width']*0.78,bounds['y']+bounds['height']*0.75)
+              for step in range(13):
+                  labels=words(canvas)
+                  for name,rgb in expected.items():
+                      if name in captured: continue
+                      try:
+                          box=locate(labels,name)
+                      except AssertionError:
+                          continue
+                      # Reject cropped rows; retry on another viewport.
+                      if box[1]<70 or box[3]>canvas.evaluate('c=>c.height')-20: continue
+                      try:
+                          points=mask(canvas,box,rgb)
+                      except AssertionError as error:
+                          print('ICON CANDIDATE '+json.dumps({'name':name,'step':step,'box':box,'error':str(error)}),flush=True)
+                          continue
+                      captured[name]=points
+                      png=canvas.screenshot(path='/evidence/icon-'+name.lower().replace(' ','-')+'.png')
+                      print('ICON CAPTURE '+json.dumps({'name':name,'step':step,'labelBox':box,'rgb':rgb,'pixels':len(points),'pngSha256':hashlib.sha256(png).hexdigest()}),flush=True)
+                  if set(captured)==set(expected): break
+                  if step<12:
+                      page.mouse.wheel(0,240)
+                      page.wait_for_timeout(650)
+              canvas.screenshot(path='/evidence/container-scroll-final.png')
+              assert set(captured)==set(expected), 'Missing visible icon rows: '+str(set(expected)-set(captured))
+              pa,wb,ma,mb=(captured[k] for k in ('Personal','Work','ChatGPT 1','ChatGPT 2'))
               sa=similarity(ma,pa); sb=similarity(mb,wb); cross=similarity(ma,mb)
+              print('ICON COMPARISON '+json.dumps({'fingerprintSimilarity':sa,'briefcaseSimilarity':sb,'crossSimilarity':cross}),flush=True)
               assert sa>=0.65 and sb>=0.65 and cross<0.9, (sa,sb,cross)
               png=canvas.screenshot(path='/evidence/firefox-containers.png')
               print('PASS: native Firefox container rows '+json.dumps({'ChatGPT 1':{'color':'blue','icon':'fingerprint','pixels':len(ma),'referenceSimilarity':sa},'ChatGPT 2':{'color':'orange','icon':'briefcase','pixels':len(mb),'referenceSimilarity':sb},'crossSimilarity':cross,'pngSha256':hashlib.sha256(png).hexdigest()}),flush=True)
