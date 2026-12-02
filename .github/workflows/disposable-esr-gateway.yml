@@ -141,7 +141,8 @@ jobs:
           print('PREFERENCE CONTROL '+json.dumps({'variant':variant,'configured':prefs.get('browser.preonboarding.enabled')}))
           PY
           compose build firefox driver gateway bootstrap
-          docker image inspect kasmweb/firefox:1.18.0-rolling-weekly --format 'BASE IMAGE {{json .RepoDigests}}'
+          # BuildKit does not necessarily load its FROM image into the engine store.
+          # The build log records the resolved FROM digest; do not abort on a missing local tag.
           compose up -d --no-build init firefox driver gateway
           compose exec -T gateway nginx -v
           compose exec -T firefox firefox-esr --version
