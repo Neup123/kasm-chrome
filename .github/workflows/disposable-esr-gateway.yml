@@ -246,6 +246,7 @@ jobs:
             const seed=process.argv[2]==='seed';
             const ids=await cmd('containers.list');
             const stores=[];
+            const activationFailures=[];
             for(const [container,color,icon,slot] of [['ChatGPT 1','blue','fingerprint','A'],['ChatGPT 2','orange','briefcase','B']]){
               let id=ids.find(x=>x.name===container), created;
               if(seed){
@@ -276,6 +277,7 @@ jobs:
               if(created)assert.equal(tab.tabId,created.tabId);
               if(seed) { assert.ok(tab.ciNative,'native diagnostic missing'); console.log('NATIVE '+JSON.stringify({container,tab})); }
               if(seed){
+                try {
                 assert.equal(tab.active,true,container+' explicit update did not select tab; observed '+JSON.stringify(tab));
                 assert.equal(tab.ciNative.getActive,true);
                 assert.equal(tab.ciNative.queryActive,true);
@@ -283,6 +285,11 @@ jobs:
                 assert.equal(tab.ciNative.windowFocused,true);
                 assert.deepEqual(tab.ciNative.selectedIds,[created.tabId]);
                 console.log('PASS explicit native activation '+JSON.stringify({container,tabId:tab.tabId,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate,ciNative:tab.ciNative}));
+                } catch (error) {
+                  if (error.code !== 'ERR_ASSERTION') throw error;
+                  activationFailures.push(container);
+                  console.error('FAIL explicit native activation '+JSON.stringify({container,tabId:tab.tabId,ciCreate:created.ciCreate,ciUpdate:created.ciUpdate,ciNative:tab.ciNative,assertion:error.message}));
+                }
               }
 
               let read;
@@ -299,6 +306,7 @@ jobs:
               console.log('PASS '+(seed?'seed':'graphical readback')+' '+JSON.stringify({container,color,icon,cookieStoreId:id.cookieStoreId,tabId:tab.tabId,url:tab.url,slot}));
             }
             assert.notEqual(stores[0],stores[1]);
+            assert.equal(activationFailures.length,0,'Explicit native activation failed: '+activationFailures.join(', '));
           })().catch(e=>{console.error(e.stack);process.exitCode=1;});
           JS
           }
