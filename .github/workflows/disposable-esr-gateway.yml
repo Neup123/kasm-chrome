@@ -1,4 +1,4 @@
-name: Disposable ESR planned shutdown refusal
+name: Disposable ESR orchestrator planned shutdown
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-shutdown-refusal' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-orchestrated-stop' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -60,8 +60,8 @@ jobs:
           old='        reply(owner, { id: request.id, ok: true, result });'
           assert s.count(old)==1
           new='''        if (request.cmd === "tabs.click" && request.selector === "#send" &&
-              /^ci-recovery-(abort|browser|browser-durable|browser-three|browser-seven|browser-planned|driver|dual)$/.test(request.id)) {
-              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-browser-three","ci-recovery-browser-seven","ci-recovery-browser-planned","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
+              /^ci-recovery-(abort|browser|browser-durable|browser-three|browser-seven|browser-planned|browser-orchestrated|driver|dual)$/.test(request.id)) {
+              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-browser-three","ci-recovery-browser-seven","ci-recovery-browser-planned","ci-recovery-browser-orchestrated","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
             }
           '''+old
           p.write_text(s.replace(old,new))
@@ -76,7 +76,7 @@ jobs:
           p=Path('driver/fixture.js')
           p.write_text(p.read_text()+"""
           ;(() => {
-            const counts=['abort','browser','browser-durable','browser-three','browser-seven','browser-planned','driver','dual'];
+            const counts=['abort','browser','browser-durable','browser-three','browser-seven','browser-planned','browser-orchestrated','driver','dual'];
             const out=document.createElement('p');out.id='ci-recovery-count';
             document.querySelector('main').appendChild(out);
             const update=()=>{out.textContent=counts.map(k=>'Recovery '+k+': '+(localStorage.getItem('ci-recovery-'+k)||'0')).join('; ');};
@@ -385,7 +385,7 @@ jobs:
               await count(b,tb.tabId,0);
               // Same driver process retains accepted ID after browser loss. After
               // driver restart a new process may forward to the surviving extension.
-              if(['browser','browser-durable','browser-three','browser-seven','browser-planned'].includes(kind)){
+              if(['browser','browser-durable','browser-three','browser-seven','browser-planned','browser-orchestrated'].includes(kind)){
                 const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
                 assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
               }else if(kind==='driver'){
@@ -417,7 +417,7 @@ jobs:
             if(kind==='abort')controller.abort();
             const terminal=await result;
             console.log('INTERRUPTION TERMINAL '+JSON.stringify({kind,...terminal}));
-            if(['browser','browser-durable','browser-three','browser-seven','browser-planned'].includes(kind)){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
+            if(['browser','browser-durable','browser-three','browser-seven','browser-planned','browser-orchestrated'].includes(kind)){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
             if(kind==='driver'||kind==='dual'){assert.ok((terminal.status===503&&terminal.code==='BRIDGE_DISCONNECTED')||terminal.status==='transport'||[502,504].includes(terminal.status));}
             if(kind==='abort'){
               assert.equal(terminal.status,'transport');await pending(0);
@@ -445,7 +445,7 @@ jobs:
           cat > "$work/storage-probe.py" <<'PY'
           import json, pathlib, re, sqlite3, sys, time
           root, kind, a, b, mode = sys.argv[1:]
-          assert kind in ('browser','browser-durable','browser-three','browser-seven','browser-planned')
+          assert kind in ('browser','browser-durable','browser-three','browser-seven','browser-planned','browser-orchestrated')
           assert re.fullmatch(r'firefox-container-\d+',a) and re.fullmatch(r'firefox-container-\d+',b) and a!=b
           assert mode in ('after-stop','after-planned-close')
           start=time.monotonic()
@@ -478,8 +478,86 @@ jobs:
           test "$refusal_rc" -eq 0
           smoke --after-restart
           vnc_probe
+          # Reserve an artificial hold on this disposable browser only, inducing
+          # actual installed-hook refusal without touching a dialog or real account.
+          docker compose version
+          native_id=$(compose ps -q firefox)
+          native_start=$(docker inspect --format '{{.State.StartedAt}}' "$native_id")
+          compose exec -T firefox python3 - <<'PY'
+          import importlib.util
+          from pathlib import Path
+          spec=importlib.util.spec_from_file_location('hook','/opt/kasm-driver/orderly-shutdown.py')
+          hook=importlib.util.module_from_spec(spec);spec.loader.exec_module(hook)
+          p=hook.parents();assert len(p)==1,p
+          d=Path(Path('/tmp/kasm-firefox-shutdown-current').read_text().strip())
+          assert not (d/'exit').exists()
+          with (d/'hold').open('x') as out: out.write(str(p[0]))
+          print('ORCHESTRATOR SYNTHETIC HOLD pid='+str(p[0]))
+          PY
+          orchestrate() { bash scripts/planned-stop-esr.sh "$project" "$work/compose.json" "$GITHUB_WORKSPACE"; }
+          orchestrator_rc=0
+          bash -n scripts/planned-stop-esr.sh
+          explicit_rc=0
+          orchestrate > "$work/explicit-refusal.log" 2>&1 || explicit_rc=$?
+          cat "$work/explicit-refusal.log"
+          test "$explicit_rc" -ne 0
+          grep -F 'File exists' "$work/explicit-refusal.log"
+          grep -F 'PLANNED STOP REFUSED' "$work/explicit-refusal.log"
+          ! grep -Fq 'PLANNED STOP REQUEST' "$work/explicit-refusal.log"
+          test "$(docker inspect --format '{{.State.Running}}' "$native_id")" = true
+          test "$(docker inspect --format '{{.State.StartedAt}}' "$native_id")" = "$native_start"
+          smoke --after-restart
+          vnc_probe
+          echo "ORCHESTRATOR EXPLICIT REFUSAL exit=$explicit_rc running=true boot-unchanged"
+          # Compose hook overlay only for this native comparison. Record actual
+          # hook exit on container filesystem so CLI error alone cannot prove it.
+          cat > "$work/native.yml" <<'YAML'
+          services:
+            firefox:
+              pre_stop:
+                - user: "1000:1000"
+                  command:
+                    - /bin/sh
+                    - -c
+                    - |
+                      rc=0
+                      python3 /opt/kasm-driver/orderly-shutdown.py > /tmp/ci-native-hook-log 2>&1 || rc=$?
+                      printf '%s\\n' "$rc" > /tmp/ci-native-hook-exit
+                      cat /tmp/ci-native-hook-log
+                      exit "$rc"
+          YAML
+          native() { docker compose --project-directory "$GITHUB_WORKSPACE" -p "$project" -f "$work/compose.json" -f "$work/native.yml" "$@"; }
+          native config --quiet
+          native_rc=0
+          native stop -t 10 firefox > "$work/native-stop.log" 2>&1 || native_rc=$?
+          cat "$work/native-stop.log"
+          docker cp "$native_id:/tmp/ci-native-hook-exit" "$work/native-hook-exit"
+          docker cp "$native_id:/tmp/ci-native-hook-log" "$work/native-hook-log"
+          cat "$work/native-hook-log"
+          native_hook_rc=$(cat "$work/native-hook-exit")
+          test "$native_hook_rc" = 1
+          grep -F 'File exists' "$work/native-hook-log"
+          native_running=$(docker inspect --format '{{.State.Running}}' "$native_id")
+          echo "ORCHESTRATOR NATIVE REFUSAL hook=$native_hook_rc compose=$native_rc running=$native_running"
+          if [ "$native_running" = true ]; then
+            test "$(docker inspect --format '{{.State.StartedAt}}' "$native_id")" = "$native_start"
+            # Test-only reconciliation: remove only the synthetic hold we made.
+            compose exec -T firefox python3 - <<'PY'
+          from pathlib import Path
+          d=Path(Path('/tmp/kasm-firefox-shutdown-current').read_text().strip())
+          assert not (d/'exit').exists()
+          (d/'hold').unlink()
+          PY
+          else
+            # Disposable recovery only; never use as a production fallback.
+            compose start firefox
+            test "$(docker inspect --format '{{.State.StartedAt}}' "$native_id")" != "$native_start"
+          fi
+          test "$(profile_mount)" = "$original_profile"
+          smoke --after-restart
+          vnc_probe
           planned_rc=0
-          for kind in browser browser-three browser-seven browser-durable browser-planned driver; do
+          for kind in browser browser-three browser-seven browser-durable browser-planned browser-orchestrated driver; do
             log="$work/interrupt-$kind.log"
             interrupt run "$kind" > "$log" 2>&1 &
             client_pid=$!
@@ -502,7 +580,14 @@ jobs:
               echo "STORAGE STOP RECEIPT kind=$kind requestedMs=$(date +%s%3N)"
             fi
             before=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q "$service")")
-            if [ "$kind" = browser-planned ]; then
+            if [ "$kind" = browser-orchestrated ]; then
+              orchestrate > "$work/explicit-success.log" 2>&1 || orchestrator_rc=$?
+              cat "$work/explicit-success.log"
+              test "$orchestrator_rc" -eq 0
+              grep -F 'SHUTDOWN VERIFIED {' "$work/explicit-success.log"
+              grep -F 'PLANNED STOP VERIFIED id=' "$work/explicit-success.log"
+              echo "ORCHESTRATOR EXPLICIT SUCCESS exit=$orchestrator_rc"
+            elif [ "$kind" = browser-planned ]; then
               # Explicit two-phase planned stop: on failure production caller must
               # NOT proceed. CI has a separate disposable-only cleanup below.
               hook_rc=0
@@ -518,7 +603,7 @@ jobs:
                 echo 'PLANNED STOP ABORTED; subsequent stop is disposable diagnostic cleanup only'
               fi
             fi
-            compose stop -t 10 "$service"
+            if [ "$kind" != browser-orchestrated ]; then compose stop -t 10 "$service"; fi
             if [ "$service" = firefox ]; then
               docker inspect --format 'STORAGE STOPPED exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' "$(compose ps -aq firefox)"
               disk_probe after-stop
@@ -537,6 +622,9 @@ jobs:
               echo "IMMEDIATE BROWSER DURABILITY exit=$immediate_rc"
             elif [ "$kind" = browser-three ] || [ "$kind" = browser-seven ]; then
               echo "STORAGE TIMED CONTROL kind=$kind exit=$verify_rc"
+            elif [ "$kind" = browser-orchestrated ]; then
+              test "$verify_rc" -eq 0
+              echo "ORCHESTRATOR RECOVERY exit=$verify_rc"
             elif [ "$kind" = browser-planned ]; then
               if [ "$verify_rc" -ne 0 ]; then planned_rc=1; fi
               echo "PLANNED RECOVERY exit=$verify_rc hook=$hook_rc"
@@ -715,7 +803,7 @@ jobs:
           echo 'PASS: independent noVNC reconnect and bounded recovery controls'
           # Preserve the original immediate durability gate as a failing assertion.
           # Independently preserve both release failures.
-          echo "RELEASE GATES immediate_durability=$immediate_rc dual_replay=$dual_rc planned_shutdown=$planned_rc shutdown_refusal=$refusal_rc"
+          echo "RELEASE GATES immediate_durability=$immediate_rc dual_replay=$dual_rc planned_shutdown=$planned_rc shutdown_refusal=$refusal_rc orchestrated_shutdown=$orchestrator_rc"
           test "$immediate_rc" -eq 0 && test "$dual_rc" -eq 0 && test "$planned_rc" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
