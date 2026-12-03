@@ -382,6 +382,7 @@ test('durable acceptance survives SIGKILL after dispatch and rejects exact and r
   const { DatabaseSync } = require('node:sqlite');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-kill-'));
   const ledgerPath = path.join(dir, 'acceptance.sqlite');
+  require('../driver/acceptance-ledger.js').initializeAcceptanceLedger(ledgerPath);
   const children = [];
   t.after(async () => {
     for (const child of children) {
@@ -447,6 +448,7 @@ test('ledger write failure latches command dispatch and health closed; no memory
   const { DatabaseSync } = require('node:sqlite');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-fault-'));
   const ledgerPath = path.join(dir, 'acceptance.sqlite');
+  require('../driver/acceptance-ledger.js').initializeAcceptanceLedger(ledgerPath);
   const h = await harness(t, { ledgerPath });
   const ws = await browser(h);
   const seen = [];
@@ -466,10 +468,14 @@ test('ledger write failure latches command dispatch and health closed; no memory
 });
 
 test('append-only capacity survives reopen and corrupt or empty existing ledger is refused', () => {
-  const { openAcceptanceLedger, ACCEPTANCE } = require('../driver/acceptance-ledger.js');
+  const { openAcceptanceLedger, initializeAcceptanceLedger, ACCEPTANCE } = require('../driver/acceptance-ledger.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-capacity-'));
   const file = path.join(dir, 'acceptance.sqlite');
   try {
+    assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    assert.equal(fs.existsSync(file), false);
+    initializeAcceptanceLedger(file);
+    assert.throws(() => initializeAcceptanceLedger(file), /initialization refused/);
     let ledger = openAcceptanceLedger(file, 2);
     assert.equal(ledger.reserve('one'), ACCEPTANCE.ACCEPTED);
     assert.equal(ledger.reserve('two'), ACCEPTANCE.ACCEPTED);
@@ -479,10 +485,15 @@ test('append-only capacity survives reopen and corrupt or empty existing ledger 
     assert.equal(ledger.reserve('three'), ACCEPTANCE.FULL);
     assert.equal(ledger.has('three'), false);
     ledger.close();
+    assert.throws(() => initializeAcceptanceLedger(file), /initialization refused/);
     fs.writeFileSync(file, 'invalid database');
     assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
     fs.writeFileSync(file, '');
     assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    assert.throws(() => initializeAcceptanceLedger(file), /initialization refused/);
+    fs.unlinkSync(file);
+    assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    assert.equal(fs.existsSync(file), false);
     assert.throws(() => openAcceptanceLedger(path.join(dir, 'missing', 'db')), /could not be opened safely/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
