@@ -68,6 +68,9 @@ jobs:
           assert any(v['source']=='acceptance-profile' and v['target']=='/home/kasm-user' for v in s['firefox']['volumes'])
           print('PASS: isolated topology, signed Firefox, no shared resources or host ports')
           PY
+          # Initialize only the freshly named CI project ledger, never a live volume.
+          docker compose -f docker-compose.release-acceptance.yml build driver
+          docker compose -f docker-compose.release-acceptance.yml run -T --rm --no-deps driver node driver/acceptance-ledger.js --initialize
           docker compose -f docker-compose.release-acceptance.yml up -d --build
           id=$(docker compose -f docker-compose.release-acceptance.yml ps -aq bootstrap)
           test -n "$id"
