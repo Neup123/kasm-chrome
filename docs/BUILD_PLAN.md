@@ -88,3 +88,7 @@ Local tests cover API auth, WebSocket protocol, timeouts, reconnect logic,
 container dispatch, DOM operations and packaging. They cannot prove Firefox
 Release signature acceptance, Kasm first boot, production ChatGPT behavior,
 Traefik/Authelia settings, live volume persistence or rollback.
+
+## Durable acceptance boundary (PR #70 follow-up)
+
+The driver alone writes the append-only accepted-ID ledger using SQLite. Transition: absent -> accepted (transaction committed before forwarding). Accepted is terminal for ID reuse, not an outcome. No payloads or results stored, no expiration/automatic replay. Any storage failure blocks new dispatch; first initialization is explicit, never performed by ordinary startup. Dedicated external production ledger volume and project-scoped acceptance volume remain separate from the Firefox profile. Upgrade/recovery procedure and exclusions: [Deployment](DEPLOYMENT.md) and [Operations](OPERATIONS.md).
