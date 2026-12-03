@@ -75,6 +75,7 @@ command that prints resolved secrets into a recorded console.
 | `AMO_JWT_ISSUER` | Signing-only secret | AMO Signing API credential; never needed at runtime. |
 | `AMO_JWT_SECRET` | Signing-only secret | AMO Signing API secret; never needed at runtime. |
 | `DRIVER_IMAGE_TAG` | Nonsecret | Unique immutable release tag, preferably the reviewed commit SHA. Never reuse a previous release's tag. |
+| `KASM_DRIVER_LEDGER_VOLUME` | Nonsecret | Dedicated external Docker volume for the driver acceptance ledger; distinct from the browser profile. Provision once, retain across recreations and rollbacks. |
 | `KASM_PROFILE_VOLUME` | Nonsecret | Exact existing Docker volume mounted at `/home/kasm-user`; inspect it, never guess it. |
 | `KASM_DOCKER_NETWORK` | Nonsecret | Exact existing network shared by the browser and the Traefik proxy; inspect it first. |
 | `DRIVER_PUBLIC_HOST` | Nonsecret | Existing browser hostname only, with no scheme, path or port. |
@@ -312,3 +313,12 @@ These primary sources establish supported mechanisms; they do not prove the
 installed server versions, the current image digest, an AMO approval, the live
 router state or any acceptance result. The live preflight and deployed
 acceptance checks resolve those uncertainties.
+
+
+## Durable acceptance ledger upgrade and verification
+
+Use a new dedicated external local Docker volume named by KASM_DRIVER_LEDGER_VOLUME, distinct from KASM_PROFILE_VOLUME. Mount only into the driver at /var/lib/kasm-driver; the driver image creates that directory owned by UID 1000, mode 0700. Verify the actual mount and permissions before accepting traffic. SQLite acceptance.sqlite is mode 0600. The isolated acceptance recipe has its own project-scoped volume. Do not share the ledger between unrelated browser stacks or use an unsupported network filesystem.
+
+The ledger is append-only: absent -> accepted, committed synchronously before browser dispatch, with SHA-256 ID digest and timestamp only. The accepted receipt is terminal for ID reuse, not an outcome record. It is not pruned; the default capacity is 1,000,000 accepted commands (including reads). Capacity exhaustion denies new dispatch. No automatic replay, expiry, reset or eviction. A storage error latches the driver closed to new commands until repair and restart. Keep the volume and a consistent private backup; do not restore a stale ledger to resume an existing command stream, delete it, or reuse an old image that ignores it. A new empty volume starts a new acceptance history; verify the mount identity and reconcile all previously ambiguous operations before initial upgrade or any disaster recovery. Historical pre-upgrade IDs cannot be reconstructed. If ledger loss or rollback occurs, suspend mutations pending operator reconciliation; no automatic recovery of missing receipts is possible.
+
+Acceptance: reserve a synthetic ID, interrupt after dispatch, stop both driver and browser before restarting either, and confirm the exact read ID and same mutation ID are rejected with HTTP 409 without a repeated side effect. Recreate the driver using the same ledger volume and repeat. Verify fresh IDs work, storage failure/capacity denies dispatch, and cross-container fixtures and authentication remain intact. This is at-most-once acceptance for retained IDs, not exactly-once external execution, not power-loss or distributed database certification. Keep the ledger volume during any rollback and do not resume mutations on a pre-ledger driver without an explicit operator recovery decision.
