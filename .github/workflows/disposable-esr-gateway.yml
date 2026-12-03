@@ -1,4 +1,4 @@
-name: Disposable ESR durable command ledger acceptance
+name: Disposable ESR storage commit boundary diagnostic
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-durable-command-ledger' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-storage-commit-boundary' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -60,8 +60,8 @@ jobs:
           old='        reply(owner, { id: request.id, ok: true, result });'
           assert s.count(old)==1
           new='''        if (request.cmd === "tabs.click" && request.selector === "#send" &&
-              /^ci-recovery-(abort|browser|browser-durable|driver|dual)$/.test(request.id)) {
-              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
+              /^ci-recovery-(abort|browser|browser-durable|browser-checkpoint|driver|dual)$/.test(request.id)) {
+              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-browser-checkpoint","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
             }
           '''+old
           p.write_text(s.replace(old,new))
@@ -76,7 +76,7 @@ jobs:
           p=Path('driver/fixture.js')
           p.write_text(p.read_text()+"""
           ;(() => {
-            const counts=['abort','browser','browser-durable','driver','dual'];
+            const counts=['abort','browser','browser-durable','browser-checkpoint','driver','dual'];
             const out=document.createElement('p');out.id='ci-recovery-count';
             document.querySelector('main').appendChild(out);
             const update=()=>{out.textContent=counts.map(k=>'Recovery '+k+': '+(localStorage.getItem('ci-recovery-'+k)||'0')).join('; ');};
@@ -385,7 +385,7 @@ jobs:
               await count(b,tb.tabId,0);
               // Same driver process retains accepted ID after browser loss. After
               // driver restart a new process may forward to the surviving extension.
-              if(kind==='browser'||kind==='browser-durable'){
+              if(['browser','browser-durable','browser-checkpoint'].includes(kind)){
                 const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
                 assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
               }else if(kind==='driver'){
@@ -413,11 +413,11 @@ jobs:
             const result=call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id,timeoutMs:60000},controller.signal).then(x=>({status:x.status,code:x.body.error?.code||'OK'}),e=>({status:'transport',code:e.name}));
             await until(async()=>{const x=await text(a,ta.tabId);return x.includes('Sent placeholder: '+kind)&&x.includes('Recovery '+kind+': 1');},'side effect before reply',10000);
             await pending(1);
-            console.log('INTERRUPTION READY '+kind+' sideEffect=1 pending=1');
+            console.log('INTERRUPTION READY '+kind+' sideEffect=1 pending=1 contextA='+ta.cookieStoreId+' contextB='+tb.cookieStoreId+' observedMs='+Date.now());
             if(kind==='abort')controller.abort();
             const terminal=await result;
             console.log('INTERRUPTION TERMINAL '+JSON.stringify({kind,...terminal}));
-            if(kind==='browser'||kind==='browser-durable'){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
+            if(['browser','browser-durable','browser-checkpoint'].includes(kind)){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
             if(kind==='driver'||kind==='dual'){assert.ok((terminal.status===503&&terminal.code==='BRIDGE_DISCONNECTED')||terminal.status==='transport'||[502,504].includes(terminal.status));}
             if(kind==='abort'){
               assert.equal(terminal.status,'transport');await pending(0);
@@ -437,7 +437,46 @@ jobs:
           immediate_rc=0
           # Wait for the independent client's actual executed/pending receipt before
           # stopping the service. This eliminates timing-based dispatch guesses.
-          for kind in browser browser-durable driver; do
+          # Read ONLY the synthetic per-origin LocalStorage key via an independent
+          # read-only SQLite connection on the actual mounted disposable volume.
+          # No flush, checkpoint, file copy, profile mutation, secret or value dump.
+          profile_dir=$(docker volume inspect --format '{{.Mountpoint}}' "$original_profile")
+          test "$profile_dir" = "/var/lib/docker/volumes/$original_profile/_data"
+          cat > "$work/storage-probe.py" <<'PY'
+          import json, pathlib, re, sqlite3, sys, time
+          root, kind, a, b, mode = sys.argv[1:]
+          assert kind in ('browser','browser-durable','browser-checkpoint')
+          assert re.fullmatch(r'firefox-container-\d+',a) and re.fullmatch(r'firefox-container-\d+',b) and a!=b
+          assert mode in ('before-stop','after-stop','wait-commit')
+          start=time.monotonic()
+          def read(cid):
+              number=cid.rsplit('-',1)[1]
+              db=pathlib.Path(root)/'storage'/'default'/('http+++driver+8080^userContextId='+number)/'ls'/'data.sqlite'
+              if not db.is_file():
+                  raise RuntimeError('Expected synthetic origin database missing')
+              con=sqlite3.connect(db.as_uri()+'?mode=ro', uri=True, timeout=.05)
+              try:
+                  con.execute('PRAGMA query_only=ON')
+                  rows=con.execute('SELECT key FROM data WHERE key IN (?,?)',('kasm_probe','ci-recovery-'+kind)).fetchall()
+                  keys={r[0] for r in rows}
+                  assert 'kasm_probe' in keys, 'Previously persisted fixture key missing'
+                  return int('ci-recovery-'+kind in keys)
+              finally: con.close()
+          while True:
+              try:
+                  counts=[read(a),read(b)]
+              except sqlite3.OperationalError as e:
+                  if mode!='wait-commit' or time.monotonic()-start>=20: raise
+                  time.sleep(.1)
+                  continue
+              print('STORAGE DISK '+json.dumps({'kind':kind,'phase':mode,'elapsedMs':round((time.monotonic()-start)*1000),'observedMs':time.time_ns()//1000000,'contextA':a,'contextB':b,'keyA':counts[0],'keyB':counts[1]}),flush=True)
+              assert counts[1]==0,'Other container contains new marker'
+              if mode!='wait-commit' or counts[0]==1: break
+              assert time.monotonic()-start<20, 'Synthetic marker not visible in committed database within bound'
+              time.sleep(.25)
+          PY
+          disk_probe() { sudo python3 "$work/storage-probe.py" "$profile_dir" "$kind" "$context_a" "$context_b" "$1"; }
+          for kind in browser browser-durable browser-checkpoint driver; do
             log="$work/interrupt-$kind.log"
             interrupt run "$kind" > "$log" 2>&1 &
             client_pid=$!
@@ -449,9 +488,22 @@ jobs:
             grep -F "INTERRUPTION READY $kind" "$log"
             if [ "$kind" = driver ]; then service=driver; else service=firefox; fi
             # Distinct controlled 15s durability interval, never reseed the click.
-            if [ "$kind" = browser-durable ]; then sleep 15; fi
+            if [ "$service" = firefox ]; then
+              receipt=$(grep -F "INTERRUPTION READY $kind " "$log" | tail -1)
+              context_a=$(sed -n 's/.*contextA=\(firefox-container-[0-9][0-9]*\).*/\1/p' <<< "$receipt")
+              context_b=$(sed -n 's/.*contextB=\(firefox-container-[0-9][0-9]*\).*/\1/p' <<< "$receipt")
+              test -n "$context_a" && test -n "$context_b"
+              if [ "$kind" = browser-durable ]; then sleep 15; fi
+              if [ "$kind" = browser-checkpoint ]; then disk_probe wait-commit; fi
+              disk_probe before-stop
+              echo "STORAGE STOP RECEIPT kind=$kind requestedMs=$(date +%s%3N)"
+            fi
             before=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q "$service")")
             compose stop -t 10 "$service"
+            if [ "$service" = firefox ]; then
+              docker inspect --format 'STORAGE STOPPED exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' "$(compose ps -aq firefox)"
+              disk_probe after-stop
+            fi
             rc=0; wait "$client_pid" || rc=$?
             cat "$log"; test "$rc" -eq 0
             compose start "$service"
@@ -470,7 +522,7 @@ jobs:
             smoke --after-restart
             vnc_probe
           done
-          echo 'PASS: client abort, durability-interval browser and driver recovery; immediate browser outcome independently retained'
+          echo 'PASS: client abort, durability-interval browser, observed database commit and driver recovery; immediate browser outcome independently retained'
           # Both processes must be stopped before either is started. The independent
           # bootstrap client, gateway and named profile survive. No auto-replay.
           log="$work/interrupt-dual.log"
