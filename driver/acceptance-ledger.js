@@ -10,17 +10,44 @@ const DEFAULT_LEDGER_PATH = '/var/lib/kasm-driver/acceptance.sqlite';
 const DEFAULT_CAPACITY = 1_000_000;
 const ACCEPTANCE = Object.freeze({ ACCEPTED: 'accepted', DUPLICATE: 'duplicate', FULL: 'full' });
 
+function configure(db, memory = false) {
+  db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;');
+  if (db.prepare('PRAGMA synchronous').get().synchronous !== 3 ||
+      (!memory && db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete'))
+    throw new Error('Ledger durability settings unavailable');
+}
+
+function initializeSchema(db) {
+  db.exec('BEGIN IMMEDIATE; CREATE TABLE accepted (seq INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE CHECK(length(digest)=64), accepted_at INTEGER NOT NULL) STRICT; PRAGMA user_version=1; COMMIT;');
+}
+
+// Explicit one-time provisioning only. O_EXCL refuses an existing path, even
+// an empty or corrupt file. Runtime startup never invokes this function.
+function initializeAcceptanceLedger(filename) {
+  if (typeof filename !== 'string' || !filename || filename === ':memory:')
+    throw new Error('Invalid ledger initialization path');
+  let db;
+  try {
+    fs.closeSync(fs.openSync(filename, 'wx', 0o600));
+    db = new DatabaseSync(filename, { timeout: 1000, allowExtension: false });
+    configure(db);
+    initializeSchema(db);
+  } catch {
+    // Leave uncertain/partial storage intact for operator inspection.
+    throw new Error('Ledger initialization refused or failed');
+  } finally { db?.close(); }
+}
+
 function openAcceptanceLedger(filename, capacity = DEFAULT_CAPACITY) {
   if (typeof filename !== 'string' || !filename || !Number.isSafeInteger(capacity) || capacity < 1)
     throw new Error('Invalid command ledger configuration');
-  const fresh = filename === ':memory:' || !fs.existsSync(filename);
+  const memory = filename === ':memory:';
   let db;
   try {
+    if (!memory && !fs.statSync(filename).isFile()) throw new Error('Ledger file missing or invalid');
     db = new DatabaseSync(filename, { timeout: 1000, allowExtension: false });
-    db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;');
-    if (fresh) {
-      db.exec('BEGIN IMMEDIATE; CREATE TABLE accepted (seq INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE CHECK(length(digest)=64), accepted_at INTEGER NOT NULL) STRICT; PRAGMA user_version=1; COMMIT;');
-    }
+    configure(db, memory);
+    if (memory) initializeSchema(db);
     if (db.prepare('PRAGMA user_version').get().user_version !== 1 ||
         db.prepare('PRAGMA quick_check').get().quick_check !== 'ok')
       throw new Error('Invalid command ledger');
@@ -58,4 +85,16 @@ function openAcceptanceLedger(filename, capacity = DEFAULT_CAPACITY) {
   }
 }
 
-module.exports = { openAcceptanceLedger, ACCEPTANCE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH };
+if (require.main === module) {
+  try {
+    if (process.argv.length !== 3 || process.argv[2] !== '--initialize')
+      throw new Error('Explicit initialization argument required');
+    initializeAcceptanceLedger(DEFAULT_LEDGER_PATH);
+    process.stdout.write('PASS: new private command acceptance ledger initialized\n');
+  } catch {
+    process.stderr.write('Command acceptance ledger initialization refused or failed; do not overwrite existing history.\n');
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { openAcceptanceLedger, initializeAcceptanceLedger, ACCEPTANCE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH };
