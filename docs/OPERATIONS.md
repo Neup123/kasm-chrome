@@ -54,8 +54,17 @@ If the page requires login, the owner signs in once in that named container.
 | `BUSY` / `QUEUE_FULL` | Wait for in-flight work; avoid creating a retry storm |
 
 The extension reconnects automatically with bounded backoff. A driver or app
-restart discards pending requests and never replays them. After restart verify
-the same container IDs and fixture sessions before continuing a workflow.
+restart discards pending requests and never replays them. Accepted IDs are
+reserved in the durable driver ledger before dispatch, including timed-out,
+disconnected and successful requests. HTTP 409 means accepted previously,
+not that the browser action succeeded. Use explicit unique caller IDs for
+mutations. Never change IDs just to retry an ambiguous operation; inspect the
+actual application state, obtain operator resolution if uncertain, and use
+a new ID only for a genuinely new action. LEDGER_UNAVAILABLE (503) blocks
+new dispatch until storage is repaired and the driver restarted; BUSY (429)
+at the lifetime capacity requires operator intervention. No automatic expiry
+or deletion of acceptance receipts. See [deployment and rollback](DEPLOYMENT.md).
+After restart verify the same container IDs and fixture sessions before continuing.
 
 ## Verify separation without logins
 
