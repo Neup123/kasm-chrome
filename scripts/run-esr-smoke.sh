@@ -8,10 +8,11 @@ network="$prefix-net"
 driver="$prefix-driver"
 browser="$prefix-firefox"
 volume="$prefix-profile"
+ledger="$prefix-ledger"
 tmp=$(mktemp -d)
 cleanup() {
   docker rm -f "$browser" "$driver" >/dev/null 2>&1 || true
-  docker volume rm "$volume" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$ledger" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   sudo rm -rf "$tmp"
 }
@@ -37,12 +38,15 @@ sudo chmod 0400 "$tmp/key" "$tmp/managed"
 chmod 0600 "$tmp/browser.env"
 docker network create --internal "$network"
 docker volume create "$volume"
+docker volume create "$ledger"
+docker run --rm --network none --mount "type=volume,src=$ledger,dst=/var/lib/kasm-driver" "$prefix-driver" node driver/acceptance-ledger.js --initialize
 if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
   docker run --rm --network none --user root --entrypoint /bin/sh \
     --mount "type=volume,src=$volume,dst=/esr-profile" "$prefix-firefox" \
     -c 'chown 1000:1000 /esr-profile && chmod 0700 /esr-profile'
 fi
 docker run -d --name "$driver" --network "$network" --network-alias driver \
+  --mount "type=volume,src=$ledger,dst=/var/lib/kasm-driver" \
   --mount "type=bind,src=$tmp/key,dst=/run/secrets/driver_api_key,readonly" \
   --mount "type=bind,src=$tmp/managed,dst=/run/secrets/driver_managed_storage,readonly" \
   "$prefix-driver"

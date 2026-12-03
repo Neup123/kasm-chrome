@@ -37,6 +37,9 @@ RUN grep -qx 'START_COMMAND="firefox"' /dockerstartup/custom_startup.sh \
 COPY --from=verify /verify/policies-esr.json /etc/firefox/policies/policies.json
 COPY --from=verify /verify/companion.xpi /opt/kasm-driver/companion.xpi
 RUN chmod 0644 /etc/firefox/policies/policies.json /opt/kasm-driver/companion.xpi
+# Candidate planned-stop hook: use Kasm's existing normal window-close path.
+COPY firefox/install-shutdown-hook.py firefox/orderly-shutdown.py /opt/kasm-driver/
+RUN python3 /opt/kasm-driver/install-shutdown-hook.py && command -v wmctrl && command -v xprop
 USER 1000
 # Explicit fresh profile; never point ESR at the existing release profile.
 ENV APP_ARGS="-profile /esr-profile"
