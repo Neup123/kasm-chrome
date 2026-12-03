@@ -1,4 +1,4 @@
-name: Disposable ESR nonprivileged planned shutdown
+name: Disposable ESR planned shutdown refusal
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-nonprivileged-shutdown' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-shutdown-refusal' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -467,6 +467,17 @@ jobs:
           assert counts[1]==0,'Other container contains new marker'
           PY
           disk_probe() { sudo python3 "$work/storage-probe.py" "$profile_dir" "$kind" "$context_a" "$context_b" "$1"; }
+          # Real ESR process/window refusal controls before the positive planned-stop case.
+          refusal_rc=0
+          refusal_container=$(compose ps -q firefox)
+          refusal_started=$(docker inspect --format '{{.State.StartedAt}}' "$refusal_container")
+          compose exec -T firefox python3 - < scripts/verify-shutdown-refusal.py || refusal_rc=$?
+          test "$(docker inspect --format '{{.State.Running}}' "$refusal_container")" = true
+          test "$(docker inspect --format '{{.State.StartedAt}}' "$refusal_container")" = "$refusal_started"
+          echo "REFUSAL CONTROL exit=$refusal_rc container-unchanged"
+          test "$refusal_rc" -eq 0
+          smoke --after-restart
+          vnc_probe
           planned_rc=0
           for kind in browser browser-three browser-seven browser-durable browser-planned driver; do
             log="$work/interrupt-$kind.log"
@@ -704,7 +715,7 @@ jobs:
           echo 'PASS: independent noVNC reconnect and bounded recovery controls'
           # Preserve the original immediate durability gate as a failing assertion.
           # Independently preserve both release failures.
-          echo "RELEASE GATES immediate_durability=$immediate_rc dual_replay=$dual_rc planned_shutdown=$planned_rc"
+          echo "RELEASE GATES immediate_durability=$immediate_rc dual_replay=$dual_rc planned_shutdown=$planned_rc shutdown_refusal=$refusal_rc"
           test "$immediate_rc" -eq 0 && test "$dual_rc" -eq 0 && test "$planned_rc" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
