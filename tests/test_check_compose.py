@@ -45,6 +45,8 @@ class IsolatedSourceTests(unittest.TestCase):
             "noninternal network": lambda c: c["networks"]["acceptance-private"].update(internal=False),
             "driver egress": lambda c: c["services"]["driver"]["networks"].update({"acceptance-egress": {}}),
             "init network": lambda c: c["services"]["init"].update(network_mode="host"),
+            "missing ledger": lambda c: c["services"]["driver"]["volumes"].remove("acceptance-ledger:/var/lib/kasm-driver"),
+            "shared ledger": lambda c: c["volumes"]["acceptance-ledger"].update(name="other"),
             "writable config": lambda c: c["services"]["driver"]["volumes"].__setitem__(0, "acceptance-managed:/run/managed"),
             "direct route": lambda c: c["services"]["firefox"]["labels"].update({"traefik.enable": "true"}),
             "gateway port": lambda c: c["services"]["gateway"].update(expose=["8081"]),
