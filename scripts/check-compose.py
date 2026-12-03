@@ -22,7 +22,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION_ID = "kasm-agent@chabad.gr"
 RUNTIME_NAMES = (
-    "DRIVER_IMAGE_TAG", "KASM_PROFILE_VOLUME", "KASM_DOCKER_NETWORK",
+    "DRIVER_IMAGE_TAG", "KASM_PROFILE_VOLUME", "KASM_DRIVER_LEDGER_VOLUME", "KASM_DOCKER_NETWORK",
     "DRIVER_PUBLIC_HOST", "TRAEFIK_HTTPS_ENTRYPOINT", "TRAEFIK_CERTRESOLVER",
     "BROWSER_AUTH_MIDDLEWARES", "BROWSER_SERVERSTRANSPORT",
 )
@@ -77,6 +77,8 @@ def validate(root: Path) -> None:
     require(firefox.get("ports") == ["6901:6901"], "Firefox must preserve published port 6901 only")
     require(firefox.get("volumes") == ["kasm-profile:/home/kasm-user"], "Firefox must preserve the home volume mount")
     require(firefox.get("shm_size") == "512mb", "Firefox shared memory must stay 512mb")
+    require(driver.get("volumes") == ["driver-ledger:/var/lib/kasm-driver"], "Driver acceptance ledger mount required")
+    require(compose["volumes"]["driver-ledger"] == {"external": True, "name": "${KASM_DRIVER_LEDGER_VOLUME}"}, "Dedicated external acceptance ledger required")
     require(not driver.get("ports"), "Driver must not publish any port")
     require(driver.get("expose") == ["8080"], "Driver internal port must be 8080")
     require(not driver.get("read_only"), "Environment-backed Compose secrets require a writable container filesystem")
@@ -153,7 +155,7 @@ def validate_isolated(root: Path) -> None:
     expected_mounts = {
         "init": {"acceptance-managed:/managed", "acceptance-api:/api", "acceptance-gateway-auth:/auth"},
         "firefox": {"acceptance-profile:/home/kasm-user", "acceptance-managed:/usr/lib/mozilla/managed-storage:ro"},
-        "driver": {"acceptance-managed:/run/managed:ro", "acceptance-api:/run/secrets:ro"},
+        "driver": {"acceptance-managed:/run/managed:ro", "acceptance-api:/run/secrets:ro", "acceptance-ledger:/var/lib/kasm-driver"},
         "gateway": {"acceptance-gateway-auth:/run/gateway-auth:ro"},
         "bootstrap": {"acceptance-api:/run/secrets:ro"},
     }
@@ -165,7 +167,7 @@ def validate_isolated(root: Path) -> None:
     }
     require(set(services) == set(expected_networks), "Isolated acceptance service inventory changed")
     require(compose["volumes"] == {
-        "acceptance-profile": {}, "acceptance-managed": {},
+        "acceptance-profile": {}, "acceptance-managed": {}, "acceptance-ledger": {},
         "acceptance-api": {}, "acceptance-gateway-auth": {},
     }, "Isolated volumes must remain project-scoped named volumes")
     require(compose["networks"] == {
@@ -228,11 +230,12 @@ def validate_runtime() -> None:
     host = os.environ["DRIVER_PUBLIC_HOST"]
     require(bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", host)), "DRIVER_PUBLIC_HOST must contain only a hostname, not a URL, port, path or rule")
     require(bool(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", os.environ["DRIVER_IMAGE_TAG"])), "Invalid immutable image tag shape")
-    for name in ("KASM_PROFILE_VOLUME", "KASM_DOCKER_NETWORK", "TRAEFIK_HTTPS_ENTRYPOINT", "TRAEFIK_CERTRESOLVER"):
+    for name in ("KASM_PROFILE_VOLUME", "KASM_DRIVER_LEDGER_VOLUME", "KASM_DOCKER_NETWORK", "TRAEFIK_HTTPS_ENTRYPOINT", "TRAEFIK_CERTRESOLVER"):
         require(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", os.environ[name])), f"Invalid parameter shape: {name}")
     for name in ("BROWSER_AUTH_MIDDLEWARES", "BROWSER_SERVERSTRANSPORT"):
         require(bool(re.fullmatch(r"[A-Za-z0-9_@.,-]+", os.environ[name])), f"Invalid parameter shape: {name}")
         require("gzip" not in os.environ[name].lower(), "Gzip middleware is forbidden")
+    require(os.environ["KASM_DRIVER_LEDGER_VOLUME"] != os.environ["KASM_PROFILE_VOLUME"], "Ledger and profile volumes must be distinct")
     require(len(os.environ["BROWSER_AUTH_MIDDLEWARES"].split(",")) >= 2, "Preserve both the Authelia and Kasm header-injection middlewares")
 
 
