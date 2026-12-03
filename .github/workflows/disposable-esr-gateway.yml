@@ -1,4 +1,4 @@
-name: Disposable ESR dual process replay acceptance
+name: Disposable ESR durable command ledger acceptance
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-dual-process-replay' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-durable-command-ledger' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -356,7 +356,7 @@ jobs:
               const oldRead={cmd:'containers.list',id:'ci-recovery-dual-read'};
               const read=await call('/commands',oldRead);
               console.log('DUAL EXACT READ REPLAY '+JSON.stringify({status:read.status,code:read.body.error?.code||'OK'}));
-              assert.equal(read.status,200);assert.equal(read.body.ok,true);
+              assert.equal(read.status,409);assert.equal(read.body.error.code,'DUPLICATE_ID');
               // The mutation is deliberately rebound to a validated current tab.
               // Do not assume Firefox tab IDs survive restart.
               await cmd('tabs.type',{container:a,tabId:ta.tabId,selector:'#composer',text:kind,clear:true});
@@ -364,15 +364,15 @@ jobs:
               console.log('DUAL REBOUND TARGET '+JSON.stringify({tabId:ta.tabId,cookieStoreId:ta.cookieStoreId}));
               const result=await call('/commands',replay);
               console.log('DUAL MUTATION REPLAY '+JSON.stringify({status:result.status,code:result.body.error?.code||'OK'}));
-              assert.equal(result.status,200);assert.equal(result.body.ok,true);
-              await count(a,ta.tabId,2);await count(b,tb.tabId,0);
+              assert.equal(result.status,409);assert.equal(result.body.error.code,'DUPLICATE_ID');
+              await count(a,ta.tabId,1);await count(b,tb.tabId,0);
               const dup=await call('/commands',replay);
               assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
               const dupRead=await call('/commands',oldRead);
               assert.equal(dupRead.status,409);assert.equal(dupRead.body.error.code,'DUPLICATE_ID');
-              await count(a,ta.tabId,2);await count(b,tb.tabId,0);
+              await count(a,ta.tabId,1);await count(b,tb.tabId,0);
               await cmd('tabs.close',{container:a,tabId:ta.tabId});await cmd('tabs.close',{container:b,tabId:tb.tabId});
-              console.log('DUAL DIAGNOSTIC COMPLETE: old IDs accepted after both processes lost, second synthetic side effect observed, subsequent same-process replay rejected');
+              console.log('PASS DURABLE DUAL REPLAY DENIAL: exact read and rebound mutation IDs rejected; side effect count remains one');
               return;
             }
             if(phase==='verify'){
@@ -388,7 +388,7 @@ jobs:
                 assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
               }else if(kind==='driver'){
                 const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
-                assert.equal(dup.status,422);assert.equal(dup.body.error.code,'DUPLICATE_COMMAND');
+                assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
               }
               console.log('PASS DUPLICATE REJECTED '+kind);
               await count(a,ta.tabId,Number(actual[1]));await count(b,tb.tabId,0);
@@ -513,8 +513,27 @@ jobs:
           interrupt dual-verify dual
           smoke --after-restart
           vnc_probe
-          echo 'DUAL RELEASE GATE FAIL: duplicate protection is not durable across both process losses'
-          dual_rc=1
+          # Recreate the driver itself, keeping its actual mounted acceptance ledger.
+          ledger_mount() {
+            docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/kasm-driver"}}{{.Name}}{{end}}{{end}}' "$(compose ps -q driver)"
+          }
+          original_ledger=$(ledger_mount)
+          test "$original_ledger" = "$project"_acceptance-ledger
+          compose exec -T driver sh -c 'test -s /var/lib/kasm-driver/acceptance.sqlite && test "$(stat -c %a /var/lib/kasm-driver/acceptance.sqlite)" = 600'
+          compose exec -T driver cat /tmp/esr-smoke-identities.json > "$work/identity-receipt.json"
+          before_driver=$(compose ps -q driver)
+          compose up -d --no-deps --force-recreate --no-build driver
+          after_driver=$(compose ps -q driver)
+          test "$before_driver" != "$after_driver"
+          test "$(ledger_mount)" = "$original_ledger"
+          test "$(profile_mount)" = "$original_profile"
+          compose exec -T driver sh -c 'cat > /tmp/esr-smoke-identities.json' < "$work/identity-receipt.json"
+          echo "LEDGER RECREATION old=$before_driver new=$after_driver volume=$original_ledger"
+          interrupt dual-verify dual
+          smoke --after-restart
+          vnc_probe
+          echo 'PASS DURABLE LEDGER AFTER DRIVER RECREATION'
+          dual_rc=0
           # Install the maintained browser test client at build time only.
           docker build -t "$project-playwright" - <<'DOCKER'
           FROM python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
