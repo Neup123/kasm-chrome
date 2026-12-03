@@ -1,4 +1,4 @@
-name: Disposable ESR interrupted command and session recovery
+name: Disposable ESR dual process replay acceptance
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-interrupted-command-recovery' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-dual-process-replay' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -60,8 +60,8 @@ jobs:
           old='        reply(owner, { id: request.id, ok: true, result });'
           assert s.count(old)==1
           new='''        if (request.cmd === "tabs.click" && request.selector === "#send" &&
-              /^ci-recovery-(abort|browser|browser-durable|driver)$/.test(request.id)) {
-              await new Promise(resolve => timers.setTimeout(resolve, request.id === "ci-recovery-browser-durable" ? 45000 : 20000));
+              /^ci-recovery-(abort|browser|browser-durable|driver|dual)$/.test(request.id)) {
+              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
             }
           '''+old
           p.write_text(s.replace(old,new))
@@ -76,7 +76,7 @@ jobs:
           p=Path('driver/fixture.js')
           p.write_text(p.read_text()+"""
           ;(() => {
-            const counts=['abort','browser','browser-durable','driver'];
+            const counts=['abort','browser','browser-durable','driver','dual'];
             const out=document.createElement('p');out.id='ci-recovery-count';
             document.querySelector('main').appendChild(out);
             const update=()=>{out.textContent=counts.map(k=>'Recovery '+k+': '+(localStorage.getItem('ci-recovery-'+k)||'0')).join('; ');};
@@ -350,6 +350,31 @@ jobs:
           (async()=>{
             await ready();
             const ta=await open(a),tb=await open(b);
+            if(phase==='dual-verify'){
+              await count(a,ta.tabId,1);await count(b,tb.tabId,0);
+              // The exact same read-only request body and ID, not a new command.
+              const oldRead={cmd:'containers.list',id:'ci-recovery-dual-read'};
+              const read=await call('/commands',oldRead);
+              console.log('DUAL EXACT READ REPLAY '+JSON.stringify({status:read.status,code:read.body.error?.code||'OK'}));
+              assert.equal(read.status,200);assert.equal(read.body.ok,true);
+              // The mutation is deliberately rebound to a validated current tab.
+              // Do not assume Firefox tab IDs survive restart.
+              await cmd('tabs.type',{container:a,tabId:ta.tabId,selector:'#composer',text:kind,clear:true});
+              const replay={cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id,timeoutMs:60000};
+              console.log('DUAL REBOUND TARGET '+JSON.stringify({tabId:ta.tabId,cookieStoreId:ta.cookieStoreId}));
+              const result=await call('/commands',replay);
+              console.log('DUAL MUTATION REPLAY '+JSON.stringify({status:result.status,code:result.body.error?.code||'OK'}));
+              assert.equal(result.status,200);assert.equal(result.body.ok,true);
+              await count(a,ta.tabId,2);await count(b,tb.tabId,0);
+              const dup=await call('/commands',replay);
+              assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
+              const dupRead=await call('/commands',oldRead);
+              assert.equal(dupRead.status,409);assert.equal(dupRead.body.error.code,'DUPLICATE_ID');
+              await count(a,ta.tabId,2);await count(b,tb.tabId,0);
+              await cmd('tabs.close',{container:a,tabId:ta.tabId});await cmd('tabs.close',{container:b,tabId:tb.tabId});
+              console.log('DUAL DIAGNOSTIC COMPLETE: old IDs accepted after both processes lost, second synthetic side effect observed, subsequent same-process replay rejected');
+              return;
+            }
             if(phase==='verify'){
               // Inspect actual post-interruption state before any new mutation.
               const actual=(await text(a,ta.tabId)).match(new RegExp('Recovery '+kind+': (\\d+)'));
@@ -372,6 +397,15 @@ jobs:
               console.log('PASS INTERRUPTED RECOVERY '+kind+' exact persisted side effect once; other context unchanged; duplicate rejected; new commands accepted');return;
             }
             await count(a,ta.tabId,0);await count(b,tb.tabId,0);
+            if(kind==='dual'){
+              const oldRead={cmd:'containers.list',id:'ci-recovery-dual-read'};
+              const read=await call('/commands',oldRead);
+              assert.equal(read.status,200);assert.equal(read.body.ok,true);
+              const dup=await call('/commands',oldRead);
+              assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
+              console.log('DUAL BEFORE exact read accepted then duplicate denied');
+              console.log('DUAL ORIGINAL TARGET '+JSON.stringify({tabId:ta.tabId,cookieStoreId:ta.cookieStoreId}));
+            }
             await cmd('tabs.type',{container:a,tabId:ta.tabId,selector:'#composer',text:kind,clear:true});
             const controller=new AbortController();
             const result=call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id,timeoutMs:60000},controller.signal).then(x=>({status:x.status,code:x.body.error?.code||'OK'}),e=>({status:'transport',code:e.name}));
@@ -382,7 +416,7 @@ jobs:
             const terminal=await result;
             console.log('INTERRUPTION TERMINAL '+JSON.stringify({kind,...terminal}));
             if(kind==='browser'||kind==='browser-durable'){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
-            if(kind==='driver'){assert.ok((terminal.status===503&&terminal.code==='BRIDGE_DISCONNECTED')||terminal.status==='transport'||[502,504].includes(terminal.status));}
+            if(kind==='driver'||kind==='dual'){assert.ok((terminal.status===503&&terminal.code==='BRIDGE_DISCONNECTED')||terminal.status==='transport'||[502,504].includes(terminal.status));}
             if(kind==='abort'){
               assert.equal(terminal.status,'transport');await pending(0);
               const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
@@ -435,6 +469,52 @@ jobs:
             vnc_probe
           done
           echo 'PASS: client abort, durability-interval browser and driver recovery; immediate browser outcome independently retained'
+          # Both processes must be stopped before either is started. The independent
+          # bootstrap client, gateway and named profile survive. No auto-replay.
+          log="$work/interrupt-dual.log"
+          interrupt run dual > "$log" 2>&1 &
+          client_pid=$!
+          for i in $(seq 1 80); do
+            if grep -Fq 'INTERRUPTION READY dual' "$log"; then break; fi
+            kill -0 "$client_pid" 2>/dev/null || { cat "$log"; exit 1; }
+            sleep 0.25
+          done
+          grep -F 'INTERRUPTION READY dual' "$log"
+          # Deliberately separate durability from deduplication (PR #69 control).
+          sleep 15
+          driver_id=$(compose ps -q driver)
+          firefox_id=$(compose ps -q firefox)
+          gateway_id=$(compose ps -q gateway)
+          gateway_before=$(docker inspect --format '{{.State.StartedAt}}' "$gateway_id")
+          driver_before=$(docker inspect --format '{{.State.StartedAt}}' "$driver_id")
+          firefox_before=$(docker inspect --format '{{.State.StartedAt}}' "$firefox_id")
+          # Issue stop requests concurrently, assert overlapping stopped interval,
+          # not literal same-instant termination.
+          docker stop -t 10 "$driver_id" "$firefox_id"
+          for cid in "$driver_id" "$firefox_id"; do
+            test "$(docker inspect --format '{{.State.Running}}' "$cid")" = false
+            docker inspect --format 'DUAL STOP {{.Id}} running={{.State.Running}} finished={{.State.FinishedAt}}' "$cid"
+          done
+          test "$(docker inspect --format '{{.State.Running}}' "$gateway_id")" = true
+          rc=0; wait "$client_pid" || rc=$?
+          cat "$log"; test "$rc" -eq 0
+          compose start driver firefox
+          for pair in driver firefox; do
+            if [ "$pair" = driver ]; then cid=$driver_id; before=$driver_before; else cid=$firefox_id; before=$firefox_before; fi
+            test "$(compose ps -q "$pair")" = "$cid"
+            after=$(docker inspect --format '{{.State.StartedAt}}' "$cid")
+            test "$after" != "$before"
+            echo "DUAL RESTART $pair before=$before after=$after"
+          done
+          test "$(profile_mount)" = "$original_profile"
+          test "$(compose ps -q gateway)" = "$gateway_id"
+          test "$(docker inspect --format '{{.State.StartedAt}}' "$gateway_id")" = "$gateway_before"
+          # The same IDs must not be used by any test between restart and probe.
+          interrupt dual-verify dual
+          smoke --after-restart
+          vnc_probe
+          echo 'DUAL RELEASE GATE FAIL: duplicate protection is not durable across both process losses'
+          dual_rc=1
           # Install the maintained browser test client at build time only.
           docker build -t "$project-playwright" - <<'DOCKER'
           FROM python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
@@ -537,7 +617,9 @@ jobs:
           vnc_probe
           echo 'PASS: independent noVNC reconnect and bounded recovery controls'
           # Preserve the original immediate durability gate as a failing assertion.
-          test "$immediate_rc" -eq 0
+          # Independently preserve both release failures.
+          echo "RELEASE GATES immediate_durability=$immediate_rc dual_replay=$dual_rc"
+          test "$immediate_rc" -eq 0 && test "$dual_rc" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
