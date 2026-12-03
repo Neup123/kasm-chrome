@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {COMMANDS,FIELDS,LIMITS,COLORS,ICONS,PROBES,EFFORTS,KEY_PATTERN,SERVICE_PATTERN} = require('../extension/protocol');
 const properties = {
-  id:{type:'string',maxLength:LIMITS.maxIdLength,pattern:'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',description:'Unique request ID; generated when omitted. Accepted IDs are retained for 15 minutes to reject replay.'},
+  id:{type:'string',maxLength:LIMITS.maxIdLength,pattern:'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',description:'Unique request ID; generated when omitted. Accepted IDs are durably reserved before dispatch and never automatically expired. Use a caller-generated ID for mutations; inspect ambiguous outcomes, never retry under another ID.'},
   container:{type:'string',minLength:1,maxLength:LIMITS.maxContainerLength,description:'Exact, unambiguous Firefox contextual-identity name.'},
   tabId:{type:'integer',minimum:0},
   url:{type:'string',format:'uri',maxLength:8192,description:'Only https://chatgpt.com or http://driver:8080, without URL credentials.'},
