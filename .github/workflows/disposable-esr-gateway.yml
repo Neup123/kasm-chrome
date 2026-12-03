@@ -1,4 +1,4 @@
-name: Disposable ESR combined gateway restart persistence
+name: Disposable ESR gateway DNS and upstream recreation
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,9 +6,15 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-gateway-restart-persistence' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-gateway-dns-recreation' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [static-control, dynamic-candidate]
+    env:
+      CI_DNS_VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -21,7 +27,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python3 -m pip install 'PyYAML==6.0.3'
           work=$(mktemp -d)
-          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$CI_DNS_VARIANT"
           export SERVICE_HEX_64_ACCEPTANCEAPI=$(openssl rand -hex 32)
           export SERVICE_PASSWORD_ACCEPTANCEVNC=$(openssl rand -hex 16)
           export ACCEPTANCE_CI_FIXTURE=1
@@ -39,6 +45,10 @@ jobs:
           # No runtime egress or host routes, including the normally external-facing networks.
           for network in source['networks'].values():
               network['internal'] = True
+          # Fixed addresses outside the dynamic pool force actual upstream IP changes.
+          source['networks']['acceptance-private']['ipam']={'config':[{'subnet':'172.30.240.0/24','ip_range':'172.30.240.128/25'}]}
+          browser['networks']={'acceptance-private':{'ipv4_address':'172.30.240.10'},'acceptance-egress':{}}
+          source['services']['driver']['networks']['acceptance-private']['ipv4_address']='172.30.240.11'
           for service in source['services'].values():
               assert not service.get('ports') and not service.get('container_name')
           for category in ('networks','volumes'):
@@ -52,6 +62,22 @@ jobs:
           cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$work"; }
           trap cleanup EXIT
           compose config --quiet
+          # Restore exact original static gateway bytes in the negative-control build only.
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, subprocess
+          p=Path('firefox/acceptance-gateway.conf')
+          s=p.read_text()
+          variant=os.environ['CI_DNS_VARIANT']
+          assert variant in ('static-control','dynamic-candidate')
+          if variant=='static-control':
+              block="# Docker's embedded DNS tracks private Compose service address changes.\n# Nginx 1.28 supports upstream resolve in open source with a shared zone.\nresolver 127.0.0.11 valid=5s ipv6=off;\nresolver_timeout 5s;\nupstream acceptance_driver {\n    zone acceptance_driver 64k;\n    server driver:8080 resolve;\n}\nupstream acceptance_firefox {\n    zone acceptance_firefox 64k;\n    server firefox:6901 resolve;\n}\n\n"
+              assert s.count(block)==1
+              s=s.replace(block,'').replace('http://acceptance_driver','http://driver:8080').replace('https://acceptance_firefox','https://firefox:6901')
+              p.write_text(s)
+              assert subprocess.check_output(['git','hash-object',str(p)],text=True).strip()=='c37aa2d5b1c83182c66a418e3c2efb766e64fa27'
+          print('DNS VARIANT '+variant+' configBlob='+subprocess.check_output(['git','hash-object',str(p)],text=True).strip())
+          PY
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
           compose exec -T gateway nginx -v
@@ -273,3 +299,154 @@ jobs:
             echo "PASS: combined gateway recovery after $service restart"
           done
           echo 'PASS: combined five-service gateway restart and isolated fixture persistence; foreground activation and consent not tested'
+          # Preserve test-only expected identity receipt, NOT browser/profile data.
+          compose exec -T driver cat /tmp/esr-smoke-identities.json > "$work/identity-receipt.json"
+          python3 - "$work/identity-receipt.json" <<'PY'
+          import json,sys
+          ids=json.load(open(sys.argv[1]))
+          assert len(ids)==2 and len(set(ids))==2 and all(x.startswith('firefox-container-') for x in ids)
+          PY
+          private_ready() {
+            compose exec -T driver node - "$1" <<'JS'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          (async()=>{
+            const expected=process.argv[2];
+            const end=Date.now()+120000;
+            do {
+              try {
+                const r=await fetch('http://127.0.0.1:8080/agent-driver/v1/status',{headers:{'X-API-Key':key},signal:AbortSignal.timeout(2500)});
+                const j=await r.json(); const bridge=j.result?.bridge;
+                if(r.status===200 && bridge && (expected==='down'?bridge.state!=='ready':bridge.state==='ready'&&bridge.extensionVersion==='0.1.4')){
+                  console.log('PRIVATE BRIDGE '+JSON.stringify({expected,state:bridge.state,version:bridge.extensionVersion||null}));return;
+                }
+              }catch{}
+              await new Promise(r=>setTimeout(r,500));
+            }while(Date.now()<end);
+            throw Error('Private bridge state not reached: '+expected);
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          }
+          # Probe the exact changed upstream directly, then both gateway listener routes.
+          # Log status/boolean only; no response body or synthetic credential values.
+          route_probe() {
+            compose exec -T -e SERVICE_PASSWORD_ACCEPTANCEVNC driver node - "$1" "$2" <<'JS'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const https=require('node:https');
+          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
+          const auth='Basic '+Buffer.from('kasm_user:'+process.env.SERVICE_PASSWORD_ACCEPTANCEVNC).toString('base64');
+          const service=process.argv[2], expected=process.argv[3];
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          function directFirefox(){
+            return new Promise(resolve=>{
+              const req=https.get({hostname:'firefox',port:6901,path:'/index.html',rejectUnauthorized:false,headers:{Authorization:auth},timeout:5000},res=>{
+                let body='';res.on('data',d=>{if(body.length<1000000)body+=d;});
+                res.on('end',()=>resolve({status:res.statusCode,ok:res.statusCode===200&&/KasmVNC|noVNC/i.test(body)}));
+              });req.on('timeout',()=>req.destroy());req.on('error',()=>resolve({status:'transport',ok:false}));
+            });
+          }
+          async function gateway(root){
+            try{
+              const r=await fetch(root+(service==='driver'?'/agent-driver/v1/status':'/index.html'),{headers:service==='driver'?{'X-API-Key':key}:{Authorization:auth},signal:AbortSignal.timeout(8000)});
+              const body=await r.text();
+              let ok=false;
+              if(r.status===200){
+                if(service==='driver'){const b=JSON.parse(body).result?.bridge;ok=b?.state==='ready'&&b?.extensionVersion==='0.1.4';}
+                else ok=/KasmVNC|noVNC/i.test(body);
+              }
+              return {root,status:r.status,ok};
+            }catch{return {root,status:'transport',ok:false};}
+          }
+          (async()=>{
+            if(service==='firefox'){
+              let direct;const end=Date.now()+90000;
+              do {direct=await directFirefox();if(direct.ok)break;await sleep(500);}while(Date.now()<end);
+              console.log('DIRECT FIREFOX '+JSON.stringify(direct));assert.equal(direct.ok,true);
+            }
+            const roots=['http://gateway','http://gateway:8081'];
+            let observed=[];const end=Date.now()+(expected==='stale'?25000:90000);
+            do{
+              observed=await Promise.all(roots.map(gateway));
+              console.log('RECREATION ROUTE '+JSON.stringify({service,expected,observed}));
+              if(expected==='healthy'&&observed.every(x=>x.ok))return;
+              if(expected==='stale'){
+                assert.ok(observed.every(x=>!x.ok&&[502,504,'transport'].includes(x.status)), 'Static gateway unexpectedly healthy or unexpected status');
+              }
+              await sleep(1000);
+            }while(Date.now()<end);
+            assert.equal(expected,'stale','Gateway did not recover automatically');
+            console.log('PASS: static gateway failed bounded route control while private service was ready');
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
+          }
+          private_ip() {
+            local cid
+            cid=$(compose ps -q "$1")
+            docker inspect --format '{{range $name,$net := .NetworkSettings.Networks}}{{if eq $name "'"$project"'_acceptance-private"}}{{$net.IPAddress}}{{end}}{{end}}' "$cid"
+          }
+          gateway_identity() {
+            local cid
+            cid=$(compose ps -q gateway)
+            docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$cid"
+          }
+          for service in driver firefox; do
+            old_id=$(compose ps -q "$service")
+            old_ip=$(private_ip "$service")
+            before_gateway=$(gateway_identity)
+            stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            case "$service" in
+              driver) new_ip=172.30.240.21; test "$old_ip" = 172.30.240.11 ;;
+              firefox) new_ip=172.30.240.20; test "$old_ip" = 172.30.240.10 ;;
+            esac
+            if [ "$service" = firefox ]; then
+              compose stop -t 30 firefox
+              private_ready down
+            fi
+            python3 - "$work/compose.json" "$service" "$new_ip" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1]);d=json.loads(p.read_text())
+          d['services'][sys.argv[2]]['networks']['acceptance-private']['ipv4_address']=sys.argv[3]
+          p.write_text(json.dumps(d))
+          PY
+            compose up -d --no-deps --force-recreate --no-build "$service"
+            new_id=$(compose ps -q "$service")
+            test -n "$new_id" && test "$old_id" != "$new_id"
+            test "$(private_ip "$service")" = "$new_ip"
+            test "$old_ip" != "$new_ip"
+            test "$(profile_mount)" = "$original_profile"
+            test "$(gateway_identity)" = "$before_gateway"
+            echo "RECREATE RECEIPT service=$service oldId=$old_id newId=$new_id oldIP=$old_ip newIP=$new_ip profile=$original_profile"
+            if [ "$service" = driver ]; then
+              compose exec -T driver sh -c 'cat > /tmp/esr-smoke-identities.json' < "$work/identity-receipt.json"
+            fi
+            private_ready ready
+            if [ "$CI_DNS_VARIANT" = static-control ]; then
+              route_probe "$service" stale
+              # Independently confirm nginx attempted the obsolete upstream address.
+              docker logs --since "$stamp" "$(compose ps -q gateway)" > "$work/gateway-errors.log" 2>&1
+              python3 - "$work/gateway-errors.log" "$old_ip" <<'PY'
+          import sys
+          from pathlib import Path
+          lines=Path(sys.argv[1]).read_text(errors='replace').splitlines()
+          count=sum('upstream:' in l and ('://'+sys.argv[2]+':') in l for l in lines)
+          assert count>0,'Missing obsolete upstream address in nginx error evidence'
+          print('STALE UPSTREAM '+sys.argv[2]+' errorCount='+str(count))
+          PY
+              test "$(gateway_identity)" = "$before_gateway"
+              compose restart -t 30 gateway
+              test "$(gateway_identity)" != "$before_gateway"
+              route_probe "$service" healthy
+              echo "PASS: static control recovered only after explicit gateway restart for $service"
+            else
+              route_probe "$service" healthy
+              test "$(gateway_identity)" = "$before_gateway"
+              echo "PASS: dynamic DNS recovered changed $service address without gateway restart"
+            fi
+            smoke --after-restart
+            vnc_probe
+            echo "PASS: recreation persistence, authentication and real RFB greeting after $service"
+          done
+          echo "PASS: upstream recreation experiment variant=$CI_DNS_VARIANT"
