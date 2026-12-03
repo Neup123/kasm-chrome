@@ -1,4 +1,4 @@
-name: Disposable ESR storage commit boundary diagnostic
+name: Disposable ESR nonprivileged planned shutdown
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-storage-commit-boundary' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-nonprivileged-shutdown' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -60,8 +60,8 @@ jobs:
           old='        reply(owner, { id: request.id, ok: true, result });'
           assert s.count(old)==1
           new='''        if (request.cmd === "tabs.click" && request.selector === "#send" &&
-              /^ci-recovery-(abort|browser|browser-durable|browser-three|browser-seven|driver|dual)$/.test(request.id)) {
-              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-browser-three","ci-recovery-browser-seven","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
+              /^ci-recovery-(abort|browser|browser-durable|browser-three|browser-seven|browser-planned|driver|dual)$/.test(request.id)) {
+              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-browser-three","ci-recovery-browser-seven","ci-recovery-browser-planned","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
             }
           '''+old
           p.write_text(s.replace(old,new))
@@ -76,7 +76,7 @@ jobs:
           p=Path('driver/fixture.js')
           p.write_text(p.read_text()+"""
           ;(() => {
-            const counts=['abort','browser','browser-durable','browser-three','browser-seven','driver','dual'];
+            const counts=['abort','browser','browser-durable','browser-three','browser-seven','browser-planned','driver','dual'];
             const out=document.createElement('p');out.id='ci-recovery-count';
             document.querySelector('main').appendChild(out);
             const update=()=>{out.textContent=counts.map(k=>'Recovery '+k+': '+(localStorage.getItem('ci-recovery-'+k)||'0')).join('; ');};
@@ -385,7 +385,7 @@ jobs:
               await count(b,tb.tabId,0);
               // Same driver process retains accepted ID after browser loss. After
               // driver restart a new process may forward to the surviving extension.
-              if(['browser','browser-durable','browser-three','browser-seven'].includes(kind)){
+              if(['browser','browser-durable','browser-three','browser-seven','browser-planned'].includes(kind)){
                 const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
                 assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
               }else if(kind==='driver'){
@@ -417,7 +417,7 @@ jobs:
             if(kind==='abort')controller.abort();
             const terminal=await result;
             console.log('INTERRUPTION TERMINAL '+JSON.stringify({kind,...terminal}));
-            if(['browser','browser-durable','browser-three','browser-seven'].includes(kind)){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
+            if(['browser','browser-durable','browser-three','browser-seven','browser-planned'].includes(kind)){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
             if(kind==='driver'||kind==='dual'){assert.ok((terminal.status===503&&terminal.code==='BRIDGE_DISCONNECTED')||terminal.status==='transport'||[502,504].includes(terminal.status));}
             if(kind==='abort'){
               assert.equal(terminal.status,'transport');await pending(0);
@@ -445,9 +445,9 @@ jobs:
           cat > "$work/storage-probe.py" <<'PY'
           import json, pathlib, re, sqlite3, sys, time
           root, kind, a, b, mode = sys.argv[1:]
-          assert kind in ('browser','browser-durable','browser-three','browser-seven')
+          assert kind in ('browser','browser-durable','browser-three','browser-seven','browser-planned')
           assert re.fullmatch(r'firefox-container-\d+',a) and re.fullmatch(r'firefox-container-\d+',b) and a!=b
-          assert mode == 'after-stop'
+          assert mode in ('after-stop','after-planned-close')
           start=time.monotonic()
           def read(cid):
               number=cid.rsplit('-',1)[1]
@@ -467,7 +467,8 @@ jobs:
           assert counts[1]==0,'Other container contains new marker'
           PY
           disk_probe() { sudo python3 "$work/storage-probe.py" "$profile_dir" "$kind" "$context_a" "$context_b" "$1"; }
-          for kind in browser browser-three browser-seven browser-durable driver; do
+          planned_rc=0
+          for kind in browser browser-three browser-seven browser-durable browser-planned driver; do
             log="$work/interrupt-$kind.log"
             interrupt run "$kind" > "$log" 2>&1 &
             client_pid=$!
@@ -490,6 +491,22 @@ jobs:
               echo "STORAGE STOP RECEIPT kind=$kind requestedMs=$(date +%s%3N)"
             fi
             before=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q "$service")")
+            if [ "$kind" = browser-planned ]; then
+              # Explicit two-phase planned stop: on failure production caller must
+              # NOT proceed. CI has a separate disposable-only cleanup below.
+              hook_rc=0
+              compose exec -T firefox python3 /opt/kasm-driver/orderly-shutdown.py || hook_rc=$?
+              echo "PLANNED HOOK exit=$hook_rc"
+              if [ "$hook_rc" -eq 0 ]; then
+                test "$(docker inspect --format '{{.State.Running}}' "$(compose ps -q firefox)")" = true
+                disk_probe after-planned-close | tee "$work/planned-storage.log"
+                grep -F '"keyA": 1, "keyB": 0' "$work/planned-storage.log"
+              else
+                planned_rc=1
+                test "$(docker inspect --format '{{.State.Running}}' "$(compose ps -q firefox)")" = true
+                echo 'PLANNED STOP ABORTED; subsequent stop is disposable diagnostic cleanup only'
+              fi
+            fi
             compose stop -t 10 "$service"
             if [ "$service" = firefox ]; then
               docker inspect --format 'STORAGE STOPPED exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' "$(compose ps -aq firefox)"
@@ -509,6 +526,9 @@ jobs:
               echo "IMMEDIATE BROWSER DURABILITY exit=$immediate_rc"
             elif [ "$kind" = browser-three ] || [ "$kind" = browser-seven ]; then
               echo "STORAGE TIMED CONTROL kind=$kind exit=$verify_rc"
+            elif [ "$kind" = browser-planned ]; then
+              if [ "$verify_rc" -ne 0 ]; then planned_rc=1; fi
+              echo "PLANNED RECOVERY exit=$verify_rc hook=$hook_rc"
             else
               test "$verify_rc" -eq 0
             fi
@@ -684,8 +704,8 @@ jobs:
           echo 'PASS: independent noVNC reconnect and bounded recovery controls'
           # Preserve the original immediate durability gate as a failing assertion.
           # Independently preserve both release failures.
-          echo "RELEASE GATES immediate_durability=$immediate_rc dual_replay=$dual_rc"
-          test "$immediate_rc" -eq 0 && test "$dual_rc" -eq 0
+          echo "RELEASE GATES immediate_durability=$immediate_rc dual_replay=$dual_rc planned_shutdown=$planned_rc"
+          test "$immediate_rc" -eq 0 && test "$dual_rc" -eq 0 && test "$planned_rc" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
