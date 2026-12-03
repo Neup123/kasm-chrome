@@ -25,7 +25,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function harness(t, overrides = {}) {
   const logs = [];
   const driver = createDriver({ apiKey: API_KEY, wsToken: WS_TOKEN, log: entry => logs.push(entry),
-    fixtureHosts: ['driver:8080'], ...overrides });
+    fixtureHosts: ['driver:8080'], ledgerPath: ':memory:', ...overrides });
   const address = await driver.listen(0, '127.0.0.1');
   t.after(() => driver.close());
   return { driver, logs, base: `http://127.0.0.1:${address.port}`, ws: `ws://127.0.0.1:${address.port}/ws` };
