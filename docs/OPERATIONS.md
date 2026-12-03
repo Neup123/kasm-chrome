@@ -99,10 +99,17 @@ volume, run `down -v`, or start a second Firefox against the same profile.
 ## Candidate ESR planned shutdown (requires acceptance)
 
 For a planned stop, quiesce callers and reconcile any pending or ambiguous
-actions. On the isolated ESR candidate only, run the session-user command
-`docker compose exec -T firefox python3 /opt/kasm-driver/orderly-shutdown.py`.
-Proceed to `docker compose stop firefox` **only** after exit 0 and
-`SHUTDOWN VERIFIED`. The hook uses Kasm's existing window-manager close
+actions. On the isolated ESR candidate only, from the reviewed checkout run
+`bash scripts/planned-stop-esr.sh PROJECT COMPOSE_FILE PROJECT_DIRECTORY`.
+Use the exact isolated Compose project and file. Serialize this operation
+with all other container lifecycle operations; do not run it during a
+redeploy. The script resolves exactly one running Firefox container, invokes
+the session-user hook, checks exit 0 and `SHUTDOWN VERIFIED`, rechecks the
+same container boot, stops that exact container, and verifies it stopped.
+A hook refusal or missing receipt is terminal failure and requests no stop.
+A stop failure requires operator reconciliation; never retry blindly.
+Do not treat a native Compose `pre_stop` hook as an interlock without
+verifying the installed Compose version and lifecycle operation. The hook uses Kasm's existing window-manager close
 mechanism, restricted to normal Firefox windows owned by the exact parent.
 It holds relaunch and waits for the real foreground return code and process
 exit. It never clicks or dismisses a dialog or sends a force-kill signal.
@@ -110,6 +117,8 @@ On nonzero exit do not stop, restart, recreate or deploy over the browser:
 inspect the desktop and reconcile with the authorized operator. A hold may
 remain to prevent silent relaunch; do not remove it until the operator has
 resolved the interruption. The hold is per startup, not profile data.
-This is a candidate explicit planned-stop procedure, not yet integrated with
-Coolify automatic deployment or direct Docker stop. It does not guarantee
+This is a candidate explicit planned-stop procedure, not integrated with
+Coolify automatic deployment. Direct Docker stop and other orchestrators
+can bypass it. The boot recheck is not atomic with stop; external concurrent
+operations are excluded. It does not guarantee
 crash durability or exactly-once external actions.
