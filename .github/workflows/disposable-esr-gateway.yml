@@ -77,6 +77,13 @@ jobs:
               p.write_text(s)
               assert subprocess.check_output(['git','hash-object',str(p)],text=True).strip()=='c37aa2d5b1c83182c66a418e3c2efb766e64fa27'
           print('DNS VARIANT '+variant+' configBlob='+subprocess.check_output(['git','hash-object',str(p)],text=True).strip())
+          # Log only HTTP status and the actual selected upstream address, even on
+          # client abort (499). Do not alter proxy timeouts or routing behavior.
+          old='server {\n    listen 80;'
+          new="log_format ci_upstream 'CI_UPSTREAM $status $upstream_addr';\nserver {\n    access_log /dev/stdout ci_upstream;\n    listen 80;"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          print('CI-only upstream address logging installed; routing configuration unchanged')
           PY
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
@@ -431,9 +438,12 @@ jobs:
           import sys
           from pathlib import Path
           lines=Path(sys.argv[1]).read_text(errors='replace').splitlines()
-          count=sum('upstream:' in l and ('://'+sys.argv[2]+':') in l for l in lines)
-          assert count>0,'Missing obsolete upstream address in nginx error evidence'
-          print('STALE UPSTREAM '+sys.argv[2]+' errorCount='+str(count))
+          import re
+          address=sys.argv[2]
+          error_count=sum('upstream:' in l and ('://'+address+':') in l for l in lines)
+          access_count=sum(bool(re.search(r'CI_UPSTREAM (?:499|502|504) '+re.escape(address)+r':\d+(?:\s|$)',l)) for l in lines)
+          assert error_count+access_count>0,'Missing obsolete upstream address in nginx error/access evidence'
+          print('STALE UPSTREAM '+address+' errorCount='+str(error_count)+' accessCount='+str(access_count))
           PY
               test "$(gateway_identity)" = "$before_gateway"
               compose restart -t 30 gateway
