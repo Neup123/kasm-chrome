@@ -60,15 +60,23 @@ jobs:
           old='        reply(owner, { id: request.id, ok: true, result });'
           assert s.count(old)==1
           new='''        if (request.cmd === "tabs.click" && request.selector === "#send" &&
-              /^ci-recovery-(abort|browser|driver)$/.test(request.id)) {
-              await new Promise(resolve => timers.setTimeout(resolve, 20000));
+              /^ci-recovery-(abort|browser|browser-durable|driver)$/.test(request.id)) {
+              await new Promise(resolve => timers.setTimeout(resolve, request.id === "ci-recovery-browser-durable" ? 45000 : 20000));
             }
           '''+old
           p.write_text(s.replace(old,new))
+          # Observe a late reply only for the fixed synthetic abort command ID.
+          p=Path('driver/server.js');s=p.read_text()
+          old='    if (!pending.has(message.id)) return;'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'''    if (!pending.has(message.id)) {
+              if (message.id === 'ci-recovery-abort') safeLog({event:'ci-late-abort-reply',id:message.id});
+              return;
+            }'''))
           p=Path('driver/fixture.js')
           p.write_text(p.read_text()+"""
           ;(() => {
-            const counts=['abort','browser','driver'];
+            const counts=['abort','browser','browser-durable','driver'];
             const out=document.createElement('p');out.id='ci-recovery-count';
             document.querySelector('main').appendChild(out);
             const update=()=>{out.textContent=counts.map(k=>'Recovery '+k+': '+(localStorage.getItem('ci-recovery-'+k)||'0')).join('; ');};
@@ -343,18 +351,24 @@ jobs:
             await ready();
             const ta=await open(a),tb=await open(b);
             if(phase==='verify'){
-              await count(a,ta.tabId,1);await count(b,tb.tabId,0);
+              // Inspect actual post-interruption state before any new mutation.
+              const actual=(await text(a,ta.tabId)).match(new RegExp('Recovery '+kind+': (\\d+)'));
+              assert.ok(actual,'Missing observed recovery counter');
+              console.log('RECOVERY READBACK '+JSON.stringify({kind,count:Number(actual[1])}));
+              await count(b,tb.tabId,0);
               // Same driver process retains accepted ID after browser loss. After
               // driver restart a new process may forward to the surviving extension.
-              if(kind==='browser'){
+              if(kind==='browser'||kind==='browser-durable'){
                 const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
                 assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
               }else if(kind==='driver'){
                 const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
                 assert.equal(dup.status,422);assert.equal(dup.body.error.code,'DUPLICATE_COMMAND');
               }
-              await count(a,ta.tabId,1);await count(b,tb.tabId,0);
+              console.log('PASS DUPLICATE REJECTED '+kind);
+              await count(a,ta.tabId,Number(actual[1]));await count(b,tb.tabId,0);
               await cmd('tabs.close',{container:a,tabId:ta.tabId});await cmd('tabs.close',{container:b,tabId:tb.tabId});
+              assert.equal(Number(actual[1]),1,'Executed synthetic side effect was not durable after '+kind);
               console.log('PASS INTERRUPTED RECOVERY '+kind+' exact persisted side effect once; other context unchanged; duplicate rejected; new commands accepted');return;
             }
             await count(a,ta.tabId,0);await count(b,tb.tabId,0);
@@ -367,7 +381,7 @@ jobs:
             if(kind==='abort')controller.abort();
             const terminal=await result;
             console.log('INTERRUPTION TERMINAL '+JSON.stringify({kind,...terminal}));
-            if(kind==='browser'){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
+            if(kind==='browser'||kind==='browser-durable'){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
             if(kind==='driver'){assert.ok((terminal.status===503&&terminal.code==='BRIDGE_DISCONNECTED')||terminal.status==='transport'||[502,504].includes(terminal.status));}
             if(kind==='abort'){
               assert.equal(terminal.status,'transport');await pending(0);
@@ -376,15 +390,18 @@ jobs:
               await sleep(20500);await pending(0);
               await count(a,ta.tabId,1);await count(b,tb.tabId,0);
               await cmd('tabs.close',{container:a,tabId:ta.tabId});await cmd('tabs.close',{container:b,tabId:tb.tabId});
-              console.log('PASS CLIENT ABORT late reply discarded; exact side effect once; duplicate rejected; new commands accepted');
+              console.log('PASS CLIENT ABORT pending cleared; exact side effect once; duplicate rejected; new commands accepted');
             }
           })().catch(e=>{console.error(e.message);process.exitCode=1;});
           JS
           interrupt() { compose run -T --rm --no-deps bootstrap node - "$@" < "$work/interruption.js"; }
           interrupt run abort
+          compose logs --no-color driver | grep -F '"event":"ci-late-abort-reply"' | grep -F 'ci-recovery-abort'
+          echo 'PASS actual late abort reply observed and discarded'
+          immediate_rc=0
           # Wait for the independent client's actual executed/pending receipt before
           # stopping the service. This eliminates timing-based dispatch guesses.
-          for kind in browser driver; do
+          for kind in browser browser-durable driver; do
             log="$work/interrupt-$kind.log"
             interrupt run "$kind" > "$log" 2>&1 &
             client_pid=$!
@@ -394,7 +411,9 @@ jobs:
               sleep 0.25
             done
             grep -F "INTERRUPTION READY $kind" "$log"
-            if [ "$kind" = browser ]; then service=firefox; else service=driver; fi
+            if [ "$kind" = driver ]; then service=driver; else service=firefox; fi
+            # Distinct controlled 15s durability interval, never reseed the click.
+            if [ "$kind" = browser-durable ]; then sleep 15; fi
             before=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q "$service")")
             compose stop -t 10 "$service"
             rc=0; wait "$client_pid" || rc=$?
@@ -404,11 +423,18 @@ jobs:
             test "$before" != "$after"
             test "$(profile_mount)" = "$original_profile"
             echo "INTERRUPTION RESTART $service before=$before after=$after"
-            interrupt verify "$kind"
+            verify_rc=0
+            interrupt verify "$kind" || verify_rc=$?
+            if [ "$kind" = browser ]; then
+              immediate_rc=$verify_rc
+              echo "IMMEDIATE BROWSER DURABILITY exit=$immediate_rc"
+            else
+              test "$verify_rc" -eq 0
+            fi
             smoke --after-restart
             vnc_probe
           done
-          echo 'PASS: interrupted synthetic command recovery; no automatic replay'
+          echo 'PASS: client abort, durability-interval browser and driver recovery; immediate browser outcome independently retained'
           # Install the maintained browser test client at build time only.
           docker build -t "$project-playwright" - <<'DOCKER'
           FROM python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
@@ -509,7 +535,9 @@ jobs:
           cat "$work/session.log";test "$rc" -eq 0
           smoke --after-restart
           vnc_probe
-          echo 'PASS: independent noVNC reconnect and interrupted command recovery'
+          echo 'PASS: independent noVNC reconnect and bounded recovery controls'
+          # Preserve the original immediate durability gate as a failing assertion.
+          test "$immediate_rc" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
