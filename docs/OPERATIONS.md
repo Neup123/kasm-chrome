@@ -94,3 +94,22 @@ in chat. Use the API client with a mounted secret file.
 Use the [deployment guide](DEPLOYMENT.md) for rollback. Retain the previous
 image digest and exact deployment settings. Never delete the existing home
 volume, run `down -v`, or start a second Firefox against the same profile.
+
+
+## Candidate ESR planned shutdown (requires acceptance)
+
+For a planned stop, quiesce callers and reconcile any pending or ambiguous
+actions. On the isolated ESR candidate only, run the session-user command
+`docker compose exec -T firefox python3 /opt/kasm-driver/orderly-shutdown.py`.
+Proceed to `docker compose stop firefox` **only** after exit 0 and
+`SHUTDOWN VERIFIED`. The hook uses Kasm's existing window-manager close
+mechanism, restricted to normal Firefox windows owned by the exact parent.
+It holds relaunch and waits for the real foreground return code and process
+exit. It never clicks or dismisses a dialog or sends a force-kill signal.
+On nonzero exit do not stop, restart, recreate or deploy over the browser:
+inspect the desktop and reconcile with the authorized operator. A hold may
+remain to prevent silent relaunch; do not remove it until the operator has
+resolved the interruption. The hold is per startup, not profile data.
+This is a candidate explicit planned-stop procedure, not yet integrated with
+Coolify automatic deployment or direct Docker stop. It does not guarantee
+crash durability or exactly-once external actions.
