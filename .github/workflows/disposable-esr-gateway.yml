@@ -123,7 +123,7 @@ jobs:
           p.write_text(p.read_text()+'''
           USER root
           COPY ci-startup-instrument.py /tmp/ci-startup-instrument.py
-          RUN python3 /tmp/ci-startup-instrument.py && rm /tmp/ci-startup-instrument.py && python3 -m venv /opt/ci-marionette && /opt/ci-marionette/bin/pip install --no-cache-dir marionette-driver==3.8.0
+          RUN python3 /tmp/ci-startup-instrument.py && rm /tmp/ci-startup-instrument.py && apt-get update && apt-get install -y --no-install-recommends python3-venv && rm -rf /var/lib/apt/lists/* && python3 -m venv /opt/ci-marionette && /opt/ci-marionette/bin/pip install --no-cache-dir marionette-driver==3.8.0
           RUN printf '%s\\n' 'user_pref("remote.prefs.recommended", false);' > /esr-profile/user.js && chown 1000:1000 /esr-profile/user.js && chmod 0600 /esr-profile/user.js
           USER 1000
           ''')
