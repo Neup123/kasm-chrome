@@ -1,4 +1,4 @@
-name: Disposable ESR gateway DNS and upstream recreation
+name: Disposable ESR interrupted command and session recovery
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,15 +6,9 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-gateway-dns-recreation' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-interrupted-command-recovery' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [static-control, dynamic-candidate]
-    env:
-      CI_DNS_VARIANT: ${{ matrix.variant }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -27,7 +21,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python3 -m pip install 'PyYAML==6.0.3'
           work=$(mktemp -d)
-          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$CI_DNS_VARIANT"
+          project="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           export SERVICE_HEX_64_ACCEPTANCEAPI=$(openssl rand -hex 32)
           export SERVICE_PASSWORD_ACCEPTANCEVNC=$(openssl rand -hex 16)
           export ACCEPTANCE_CI_FIXTURE=1
@@ -45,10 +39,6 @@ jobs:
           # No runtime egress or host routes, including the normally external-facing networks.
           for network in source['networks'].values():
               network['internal'] = True
-          # Fixed addresses outside the dynamic pool force actual upstream IP changes.
-          source['networks']['acceptance-private']['ipam']={'config':[{'subnet':'172.30.240.0/24','ip_range':'172.30.240.128/25'}]}
-          browser['networks']={'acceptance-private':{'ipv4_address':'172.30.240.10'},'acceptance-egress':{}}
-          source['services']['driver']['networks']['acceptance-private']['ipv4_address']='172.30.240.11'
           for service in source['services'].values():
               assert not service.get('ports') and not service.get('container_name')
           for category in ('networks','volumes'):
@@ -62,28 +52,34 @@ jobs:
           cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$work"; }
           trap cleanup EXIT
           compose config --quiet
-          # Restore exact original static gateway bytes in the negative-control build only.
+          # Deterministic CI-only hold after actual synthetic click execution, before reply.
+          # Never delay or intercept arbitrary commands or modify production sources.
           python3 - <<'PY'
           from pathlib import Path
-          import os, subprocess
-          p=Path('firefox/acceptance-gateway.conf')
-          s=p.read_text()
-          variant=os.environ['CI_DNS_VARIANT']
-          assert variant in ('static-control','dynamic-candidate')
-          if variant=='static-control':
-              block="# Docker's embedded DNS tracks private Compose service address changes.\n# Nginx 1.28 supports upstream resolve in open source with a shared zone.\nresolver 127.0.0.11 valid=5s ipv6=off;\nresolver_timeout 5s;\nupstream acceptance_driver {\n    zone acceptance_driver 64k;\n    server driver:8080 resolve;\n}\nupstream acceptance_firefox {\n    zone acceptance_firefox 64k;\n    server firefox:6901 resolve;\n}\n\n"
-              assert s.count(block)==1
-              s=s.replace(block,'').replace('http://acceptance_driver','http://driver:8080').replace('https://acceptance_firefox','https://firefox:6901')
-              p.write_text(s)
-              assert subprocess.check_output(['git','hash-object',str(p)],text=True).strip()=='c37aa2d5b1c83182c66a418e3c2efb766e64fa27'
-          print('DNS VARIANT '+variant+' configBlob='+subprocess.check_output(['git','hash-object',str(p)],text=True).strip())
-          # Log only HTTP status and the actual selected upstream address, even on
-          # client abort (499). Do not alter proxy timeouts or routing behavior.
-          old='server {\n    listen 80;'
-          new="log_format ci_upstream 'CI_UPSTREAM $status $upstream_addr';\nserver {\n    access_log /dev/stdout ci_upstream;\n    listen 80;"
+          p=Path('extension/transport.js');s=p.read_text()
+          old='        reply(owner, { id: request.id, ok: true, result });'
           assert s.count(old)==1
+          new='''        if (request.cmd === "tabs.click" && request.selector === "#send" &&
+              /^ci-recovery-(abort|browser|driver)$/.test(request.id)) {
+              await new Promise(resolve => timers.setTimeout(resolve, 20000));
+            }
+          '''+old
           p.write_text(s.replace(old,new))
-          print('CI-only upstream address logging installed; routing configuration unchanged')
+          p=Path('driver/fixture.js')
+          p.write_text(p.read_text()+"""
+          ;(() => {
+            const counts=['abort','browser','driver'];
+            const out=document.createElement('p');out.id='ci-recovery-count';
+            document.querySelector('main').appendChild(out);
+            const update=()=>{out.textContent=counts.map(k=>'Recovery '+k+': '+(localStorage.getItem('ci-recovery-'+k)||'0')).join('; ');};
+            document.getElementById('send').addEventListener('click',()=>{
+              const value=document.getElementById('composer').value;
+              if(!counts.includes(value))return;
+              const k='ci-recovery-'+value;
+              localStorage.setItem(k,String(Number(localStorage.getItem(k)||'0')+1));update();
+            });update();
+          })();
+          """)
           PY
           compose build firefox driver gateway bootstrap
           compose up -d --no-build init firefox driver gateway
@@ -306,157 +302,218 @@ jobs:
             echo "PASS: combined gateway recovery after $service restart"
           done
           echo 'PASS: combined five-service gateway restart and isolated fixture persistence; foreground activation and consent not tested'
-          # Preserve test-only expected identity receipt, NOT browser/profile data.
-          compose exec -T driver cat /tmp/esr-smoke-identities.json > "$work/identity-receipt.json"
-          python3 - "$work/identity-receipt.json" <<'PY'
-          import json,sys
-          ids=json.load(open(sys.argv[1]))
-          assert len(ids)==2 and len(set(ids))==2 and all(x.startswith('firefox-container-') for x in ids)
-          PY
-          private_ready() {
-            compose exec -T driver node - "$1" <<'JS'
+          # Independent client survives driver/browser interruption. Existing fixture and
+          # actual API/bridge used; only the reply hold and click counter are CI-only.
+          cat > "$work/interruption.js" <<'JS'
           const assert=require('node:assert/strict');
           const fs=require('node:fs');
           const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
-          (async()=>{
-            const expected=process.argv[2];
-            const end=Date.now()+120000;
-            do {
-              try {
-                const r=await fetch('http://127.0.0.1:8080/agent-driver/v1/status',{headers:{'X-API-Key':key},signal:AbortSignal.timeout(2500)});
-                const j=await r.json(); const bridge=j.result?.bridge;
-                if(r.status===200 && bridge && (expected==='down'?bridge.state!=='ready':bridge.state==='ready'&&bridge.extensionVersion==='0.1.4')){
-                  console.log('PRIVATE BRIDGE '+JSON.stringify({expected,state:bridge.state,version:bridge.extensionVersion||null}));return;
-                }
-              }catch{}
-              await new Promise(r=>setTimeout(r,500));
-            }while(Date.now()<end);
-            throw Error('Private bridge state not reached: '+expected);
-          })().catch(e=>{console.error(e.message);process.exitCode=1;});
-          JS
-          }
-          # Probe the exact changed upstream directly, then both gateway listener routes.
-          # Log status/boolean only; no response body or synthetic credential values.
-          route_probe() {
-            compose exec -T -e SERVICE_PASSWORD_ACCEPTANCEVNC driver node - "$1" "$2" <<'JS'
-          const assert=require('node:assert/strict');
-          const fs=require('node:fs');
-          const https=require('node:https');
-          const key=fs.readFileSync('/run/secrets/driver_api_key','utf8').trim();
-          const auth='Basic '+Buffer.from('kasm_user:'+process.env.SERVICE_PASSWORD_ACCEPTANCEVNC).toString('base64');
-          const service=process.argv[2], expected=process.argv[3];
+          const base='http://gateway:8081/agent-driver/v1';
+          const fixture='http://driver:8080/fixtures/session';
+          const a='ESR test A',b='ESR test B',phase=process.argv[2],kind=process.argv[3];
+          const id='ci-recovery-'+kind;
           const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-          function directFirefox(){
-            return new Promise(resolve=>{
-              const req=https.get({hostname:'firefox',port:6901,path:'/index.html',rejectUnauthorized:false,headers:{Authorization:auth},timeout:5000},res=>{
-                let body='';res.on('data',d=>{if(body.length<1000000)body+=d;});
-                res.on('end',()=>resolve({status:res.statusCode,ok:res.statusCode===200&&/KasmVNC|noVNC/i.test(body)}));
-              });req.on('timeout',()=>req.destroy());req.on('error',()=>resolve({status:'transport',ok:false}));
-            });
+          async function call(path,body,signal){
+            const r=await fetch(base+path,{method:body?'POST':'GET',headers:{'X-API-Key':key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:signal||AbortSignal.timeout(65000)});
+            return {status:r.status,body:await r.json()};
           }
-          async function gateway(root){
-            try{
-              const r=await fetch(root+(service==='driver'?'/agent-driver/v1/status':'/index.html'),{headers:service==='driver'?{'X-API-Key':key}:{Authorization:auth},signal:AbortSignal.timeout(8000)});
-              const body=await r.text();
-              let ok=false;
-              if(r.status===200){
-                if(service==='driver'){const b=JSON.parse(body).result?.bridge;ok=b?.state==='ready'&&b?.extensionVersion==='0.1.4';}
-                else ok=/KasmVNC|noVNC/i.test(body);
-              }
-              return {root,status:r.status,ok};
-            }catch{return {root,status:'transport',ok:false};}
+          async function cmd(cmd,params={}){
+            const r=await call('/commands',{cmd,...params});assert.equal(r.status,200,cmd+' '+(r.body.error?.code||''));assert.equal(r.body.ok,true);return r.body.result;
+          }
+          async function until(fn,label,ms=120000){
+            const end=Date.now()+ms;let last;
+            do{try{const x=await fn();if(x)return x;}catch(e){last=e.message;}await sleep(250);}while(Date.now()<end);
+            throw Error(label+' '+(last||''));
+          }
+          async function ready(){
+            await until(async()=>{const r=await call('/status',null,AbortSignal.timeout(2500));return r.body.result?.bridge?.state==='ready'&&r.body.result.bridge.extensionVersion==='0.1.4';},'ready');
+          }
+          async function pending(n){await until(async()=>{const r=await call('/status');return r.body.result?.pendingCommands===n;},'pending='+n,5000);}
+          async function open(container){
+            const ids=await cmd('containers.list');const identity=ids.find(x=>x.name===container);assert.ok(identity);
+            const tab=await cmd('tabs.create',{container,url:fixture,active:false});assert.equal(tab.cookieStoreId,identity.cookieStoreId);
+            await until(async()=>{const r=await cmd('tabs.readText',{container,tabId:tab.tabId});return r.text.includes('Recovery '+kind+':')&&r.text;},'fixture',20000);
+            return tab;
+          }
+          async function text(container,tabId){return (await cmd('tabs.readText',{container,tabId})).text;}
+          async function count(container,tabId,n){
+            const x=await text(container,tabId);assert.match(x,new RegExp('Recovery '+kind+': '+n+'(?:;|\\s|$)'));assert.match(x,new RegExp('Cookie session: '+(container===a?'A':'B')));assert.match(x,new RegExp('Local storage: '+(container===a?'A':'B')));
           }
           (async()=>{
-            if(service==='firefox'){
-              let direct;const end=Date.now()+90000;
-              do {direct=await directFirefox();if(direct.ok)break;await sleep(500);}while(Date.now()<end);
-              console.log('DIRECT FIREFOX '+JSON.stringify(direct));assert.equal(direct.ok,true);
-            }
-            const roots=['http://gateway','http://gateway:8081'];
-            let observed=[];const end=Date.now()+(expected==='stale'?25000:90000);
-            do{
-              observed=await Promise.all(roots.map(gateway));
-              console.log('RECREATION ROUTE '+JSON.stringify({service,expected,observed}));
-              if(expected==='healthy'&&observed.every(x=>x.ok))return;
-              if(expected==='stale'){
-                assert.ok(observed.every(x=>!x.ok&&[502,504,'transport'].includes(x.status)), 'Static gateway unexpectedly healthy or unexpected status');
+            await ready();
+            const ta=await open(a),tb=await open(b);
+            if(phase==='verify'){
+              await count(a,ta.tabId,1);await count(b,tb.tabId,0);
+              // Same driver process retains accepted ID after browser loss. After
+              // driver restart a new process may forward to the surviving extension.
+              if(kind==='browser'){
+                const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
+                assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
+              }else if(kind==='driver'){
+                const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
+                assert.equal(dup.status,422);assert.equal(dup.body.error.code,'DUPLICATE_COMMAND');
               }
-              await sleep(1000);
-            }while(Date.now()<end);
-            assert.equal(expected,'stale','Gateway did not recover automatically');
-            console.log('PASS: static gateway failed bounded route control while private service was ready');
+              await count(a,ta.tabId,1);await count(b,tb.tabId,0);
+              await cmd('tabs.close',{container:a,tabId:ta.tabId});await cmd('tabs.close',{container:b,tabId:tb.tabId});
+              console.log('PASS INTERRUPTED RECOVERY '+kind+' exact persisted side effect once; other context unchanged; duplicate rejected; new commands accepted');return;
+            }
+            await count(a,ta.tabId,0);await count(b,tb.tabId,0);
+            await cmd('tabs.type',{container:a,tabId:ta.tabId,selector:'#composer',text:kind,clear:true});
+            const controller=new AbortController();
+            const result=call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id,timeoutMs:60000},controller.signal).then(x=>({status:x.status,code:x.body.error?.code||'OK'}),e=>({status:'transport',code:e.name}));
+            await until(async()=>{const x=await text(a,ta.tabId);return x.includes('Sent placeholder: '+kind)&&x.includes('Recovery '+kind+': 1');},'side effect before reply',10000);
+            await pending(1);
+            console.log('INTERRUPTION READY '+kind+' sideEffect=1 pending=1');
+            if(kind==='abort')controller.abort();
+            const terminal=await result;
+            console.log('INTERRUPTION TERMINAL '+JSON.stringify({kind,...terminal}));
+            if(kind==='browser'){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
+            if(kind==='driver'){assert.ok((terminal.status===503&&terminal.code==='BRIDGE_DISCONNECTED')||terminal.status==='transport'||[502,504].includes(terminal.status));}
+            if(kind==='abort'){
+              assert.equal(terminal.status,'transport');await pending(0);
+              const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
+              assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
+              await sleep(20500);await pending(0);
+              await count(a,ta.tabId,1);await count(b,tb.tabId,0);
+              await cmd('tabs.close',{container:a,tabId:ta.tabId});await cmd('tabs.close',{container:b,tabId:tb.tabId});
+              console.log('PASS CLIENT ABORT late reply discarded; exact side effect once; duplicate rejected; new commands accepted');
+            }
           })().catch(e=>{console.error(e.message);process.exitCode=1;});
           JS
-          }
-          private_ip() {
-            local cid
-            cid=$(compose ps -q "$1")
-            docker inspect --format '{{range $name,$net := .NetworkSettings.Networks}}{{if eq $name "'"$project"'_acceptance-private"}}{{$net.IPAddress}}{{end}}{{end}}' "$cid"
-          }
-          gateway_identity() {
-            local cid
-            cid=$(compose ps -q gateway)
-            docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$cid"
-          }
-          for service in driver firefox; do
-            old_id=$(compose ps -q "$service")
-            old_ip=$(private_ip "$service")
-            before_gateway=$(gateway_identity)
-            stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            case "$service" in
-              driver) new_ip=172.30.240.21; test "$old_ip" = 172.30.240.11 ;;
-              firefox) new_ip=172.30.240.20; test "$old_ip" = 172.30.240.10 ;;
-            esac
-            if [ "$service" = firefox ]; then
-              compose stop -t 30 firefox
-              private_ready down
-            fi
-            python3 - "$work/compose.json" "$service" "$new_ip" <<'PY'
-          import json,sys
-          from pathlib import Path
-          p=Path(sys.argv[1]);d=json.loads(p.read_text())
-          d['services'][sys.argv[2]]['networks']['acceptance-private']['ipv4_address']=sys.argv[3]
-          p.write_text(json.dumps(d))
-          PY
-            compose up -d --no-deps --force-recreate --no-build "$service"
-            new_id=$(compose ps -q "$service")
-            test -n "$new_id" && test "$old_id" != "$new_id"
-            test "$(private_ip "$service")" = "$new_ip"
-            test "$old_ip" != "$new_ip"
+          interrupt() { compose run -T --rm --no-deps bootstrap node - "$@" < "$work/interruption.js"; }
+          interrupt run abort
+          # Wait for the independent client's actual executed/pending receipt before
+          # stopping the service. This eliminates timing-based dispatch guesses.
+          for kind in browser driver; do
+            log="$work/interrupt-$kind.log"
+            interrupt run "$kind" > "$log" 2>&1 &
+            client_pid=$!
+            for i in $(seq 1 80); do
+              if grep -Fq "INTERRUPTION READY $kind" "$log"; then break; fi
+              kill -0 "$client_pid" 2>/dev/null || { cat "$log"; exit 1; }
+              sleep 0.25
+            done
+            grep -F "INTERRUPTION READY $kind" "$log"
+            if [ "$kind" = browser ]; then service=firefox; else service=driver; fi
+            before=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q "$service")")
+            compose stop -t 10 "$service"
+            rc=0; wait "$client_pid" || rc=$?
+            cat "$log"; test "$rc" -eq 0
+            compose start "$service"
+            after=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q "$service")")
+            test "$before" != "$after"
             test "$(profile_mount)" = "$original_profile"
-            test "$(gateway_identity)" = "$before_gateway"
-            echo "RECREATE RECEIPT service=$service oldId=$old_id newId=$new_id oldIP=$old_ip newIP=$new_ip profile=$original_profile"
-            if [ "$service" = driver ]; then
-              compose exec -T driver sh -c 'cat > /tmp/esr-smoke-identities.json' < "$work/identity-receipt.json"
-            fi
-            private_ready ready
-            if [ "$CI_DNS_VARIANT" = static-control ]; then
-              route_probe "$service" stale
-              # Independently confirm nginx attempted the obsolete upstream address.
-              docker logs --since "$stamp" "$(compose ps -q gateway)" > "$work/gateway-errors.log" 2>&1
-              python3 - "$work/gateway-errors.log" "$old_ip" <<'PY'
-          import sys
-          from pathlib import Path
-          lines=Path(sys.argv[1]).read_text(errors='replace').splitlines()
-          import re
-          address=sys.argv[2]
-          error_count=sum('upstream:' in l and ('://'+address+':') in l for l in lines)
-          access_count=sum(bool(re.search(r'CI_UPSTREAM (?:499|502|504) '+re.escape(address)+r':\d+(?:\s|$)',l)) for l in lines)
-          assert error_count+access_count>0,'Missing obsolete upstream address in nginx error/access evidence'
-          print('STALE UPSTREAM '+address+' errorCount='+str(error_count)+' accessCount='+str(access_count))
-          PY
-              test "$(gateway_identity)" = "$before_gateway"
-              compose restart -t 30 gateway
-              test "$(gateway_identity)" != "$before_gateway"
-              route_probe "$service" healthy
-              echo "PASS: static control recovered only after explicit gateway restart for $service"
-            else
-              route_probe "$service" healthy
-              test "$(gateway_identity)" = "$before_gateway"
-              echo "PASS: dynamic DNS recovered changed $service address without gateway restart"
-            fi
+            echo "INTERRUPTION RESTART $service before=$before after=$after"
+            interrupt verify "$kind"
             smoke --after-restart
             vnc_probe
-            echo "PASS: recreation persistence, authentication and real RFB greeting after $service"
           done
-          echo "PASS: upstream recreation experiment variant=$CI_DNS_VARIANT"
+          echo 'PASS: interrupted synthetic command recovery; no automatic replay'
+          # Install the maintained browser test client at build time only.
+          docker build -t "$project-playwright" - <<'DOCKER'
+          FROM python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+          ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+          RUN set -eu; \
+              pip install --no-cache-dir playwright==1.56.0; \
+              useradd --create-home --uid 1000 pwuser; \
+              if python -m playwright install --with-deps chromium; then \
+                chmod -R a+rX /opt/pw-browsers; \
+                echo bundled >/opt/browser-source; \
+              else \
+                apt-get update; \
+                apt-get install -y --no-install-recommends chromium; \
+                test -x /usr/bin/chromium; \
+                echo system >/opt/browser-source; \
+              fi; \
+              test -s /opt/browser-source; \
+              apt-get update; apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
+              rm -rf /var/lib/apt/lists/*
+          DOCKER
+          # Use the same served noVNC client and framebuffer criterion as #62.
+          # Never click or type into the remote desktop, including the consent dialog.
+          mkdir -p "$RUNNER_TEMP/kasm-session-evidence"
+          chmod 0777 "$RUNNER_TEMP/kasm-session-evidence"
+          cat > "$work/session.py" <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          pw=os.environ['SERVICE_PASSWORD_ACCEPTANCEVNC']
+          root='http://gateway:8081'
+          expected_ws=root.replace('http:','ws:')+'/websockify'
+          evidence=Path('/evidence')
+          with sync_playwright() as p:
+              source=Path('/opt/browser-source').read_text().strip()
+              browser=p.chromium.launch(executable_path='/usr/bin/chromium' if source=='system' else None,args=['--unsafely-treat-insecure-origin-as-secure='+root])
+              def connect():
+                  ctx=browser.new_context(http_credentials={'username':'kasm_user','password':pw,'origin':root},viewport={'width':1280,'height':800})
+                  page=ctx.new_page();sockets=[];closed=[]
+                  def observe(ws):
+                      if ws.url==expected_ws:
+                          sockets.append(ws);ws.on('close',lambda _:closed.append(ws))
+                  page.on('websocket',observe)
+                  r=page.goto(root+'/?autoconnect=1&encrypt=0&video_rendering_mode=canvas2d',wait_until='domcontentloaded',timeout=30000)
+                  assert r.status==200
+                  page.wait_for_function("() => document.documentElement.classList.contains('noVNC_connected')",timeout=60000)
+                  sample=page.wait_for_function("""() => {
+                      const c=document.querySelector('#noVNC_container canvas');
+                      if(!c||c.width<320||c.height<200)return false;
+                      const data=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+                      const colors=new Set();let opaque=0,count=0;
+                      for(let i=0;i<data.length;i+=64){count++;if(data[i+3]===255){opaque++;colors.add((data[i]<<16)|(data[i+1]<<8)|data[i+2]);}}
+                      return opaque>=count*0.9&&colors.size>=32?{width:c.width,height:c.height,colors:colors.size}:false;
+                  }""",timeout=60000).json_value()
+                  assert sockets and not sockets[-1].is_closed()
+                  return ctx,page,sockets,closed,sample
+              ctx,page,sockets,closed,sample=connect()
+              old=sockets[-1]
+              png=page.locator('#noVNC_container canvas').first.screenshot(path='/evidence/before.png')
+              print('SESSION BEFORE '+json.dumps({'sample':sample,'sha256':hashlib.sha256(png).hexdigest()}),flush=True)
+              (evidence/'ready').write_text('connected')
+              for _ in range(120):
+                  if old.is_closed():break
+                  page.wait_for_timeout(250)
+              assert old.is_closed() and old in closed,'Original actual noVNC socket did not close'
+              print('PASS ORIGINAL SESSION CLOSED',flush=True)
+              # Wait for host's receipt that the actual gateway restart finished.
+              for _ in range(120):
+                  if (evidence/'restarted').exists():break
+                  page.wait_for_timeout(250)
+              assert (evidence/'restarted').exists()
+              ctx.close()
+              newctx,newpage,new_sockets,_,sample=connect()
+              png=newpage.locator('#noVNC_container canvas').first.screenshot(path='/evidence/after.png')
+              print('SESSION AFTER '+json.dumps({'sample':sample,'sha256':hashlib.sha256(png).hexdigest()}),flush=True)
+              assert old.is_closed() and not new_sockets[-1].is_closed()
+              newctx.close();browser.close()
+          print('PASS NEW ACTUAL NOVNC SESSION AFTER GATEWAY RESTART; no continuity claim',flush=True)
+          PY
+          docker run --rm -i --init --user pwuser --cap-drop ALL --security-opt no-new-privileges \
+            --shm-size=512m --network "$project"_acceptance-front \
+            --mount "type=bind,src=$RUNNER_TEMP/kasm-session-evidence,dst=/evidence" \
+            --env SERVICE_PASSWORD_ACCEPTANCEVNC "$project-playwright" python - < "$work/session.py" > "$work/session.log" 2>&1 &
+          session_pid=$!
+          for i in $(seq 1 240); do
+            if test -f "$RUNNER_TEMP/kasm-session-evidence/ready"; then break; fi
+            kill -0 "$session_pid" 2>/dev/null || { cat "$work/session.log"; exit 1; }
+            sleep 0.5
+          done
+          test -f "$RUNNER_TEMP/kasm-session-evidence/ready"
+          gateway_id=$(compose ps -q gateway)
+          started=$(docker inspect --format '{{.State.StartedAt}}' "$gateway_id")
+          compose restart -t 5 gateway
+          restarted=$(docker inspect --format '{{.State.StartedAt}}' "$gateway_id")
+          test "$started" != "$restarted"
+          echo "SESSION RESTART RECEIPT $started -> $restarted"
+          touch "$RUNNER_TEMP/kasm-session-evidence/restarted"
+          rc=0;wait "$session_pid" || rc=$?
+          cat "$work/session.log";test "$rc" -eq 0
+          smoke --after-restart
+          vnc_probe
+          echo 'PASS: independent noVNC reconnect and interrupted command recovery'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: disposable-session-recovery
+          path: ${{ runner.temp }}/kasm-session-evidence/*.png
+          if-no-files-found: warn
+          retention-days: 7
