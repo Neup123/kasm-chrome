@@ -51,3 +51,7 @@ Rebuild both images from the same reviewed signed source when a future
 deployment is separately authorized. No new environment setting or
 credential is required. Existing tabs remain untouched by the bootstrap.
 No signing, live acceptance or deployment is authorized by this change.
+
+## Driver ledger provisioning
+
+The new acceptance-ledger volume is project-scoped and private to the driver. Before first start of a freshly provisioned isolated acceptance environment, build the reviewed driver image and run its explicit `node driver/acceptance-ledger.js --initialize` command once using the documented Compose volume mount. Normal service startup refuses a missing or invalid ledger; do not initialize again to recover a lost history. See [Deployment](DEPLOYMENT.md). No signing or deployment is authorized by this source change.
