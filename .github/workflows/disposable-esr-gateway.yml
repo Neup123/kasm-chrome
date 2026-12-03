@@ -1,4 +1,4 @@
-name: Disposable ESR storage commit boundary diagnostic
+name: Disposable ESR orderly native shutdown comparison
 on:
   pull_request:
     branches: [test/release-0.1.2-coolify-acceptance]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   gateway-bootstrap:
-    if: github.head_ref == 'review/combined-014-esr-storage-commit-boundary' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'review/combined-014-esr-native-orderly-quit' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -34,6 +34,8 @@ jobs:
           browser = source['services']['firefox']
           assert browser['build']['dockerfile'] == 'firefox/Dockerfile'
           browser['build']['dockerfile'] = 'firefox/Dockerfile.esr'
+          browser['environment']['APP_ARGS'] = '-profile /esr-profile --marionette'
+          browser['environment']['MOZ_REMOTE_ALLOW_SYSTEM_ACCESS'] = '1'
           assert browser['volumes'].count('acceptance-profile:/home/kasm-user') == 1
           browser['volumes'] = [v.replace('acceptance-profile:/home/kasm-user','acceptance-profile:/esr-profile') for v in browser['volumes']]
           # No runtime egress or host routes, including the normally external-facing networks.
@@ -60,8 +62,8 @@ jobs:
           old='        reply(owner, { id: request.id, ok: true, result });'
           assert s.count(old)==1
           new='''        if (request.cmd === "tabs.click" && request.selector === "#send" &&
-              /^ci-recovery-(abort|browser|browser-durable|browser-three|browser-seven|driver|dual)$/.test(request.id)) {
-              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-browser-three","ci-recovery-browser-seven","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
+              /^ci-recovery-(abort|browser|browser-durable|browser-three|browser-seven|browser-orderly|driver|dual)$/.test(request.id)) {
+              await new Promise(resolve => timers.setTimeout(resolve, ["ci-recovery-browser-durable","ci-recovery-browser-three","ci-recovery-browser-seven","ci-recovery-browser-orderly","ci-recovery-dual"].includes(request.id) ? 45000 : 20000));
             }
           '''+old
           p.write_text(s.replace(old,new))
@@ -76,7 +78,7 @@ jobs:
           p=Path('driver/fixture.js')
           p.write_text(p.read_text()+"""
           ;(() => {
-            const counts=['abort','browser','browser-durable','browser-three','browser-seven','driver','dual'];
+            const counts=['abort','browser','browser-durable','browser-three','browser-seven','browser-orderly','driver','dual'];
             const out=document.createElement('p');out.id='ci-recovery-count';
             document.querySelector('main').appendChild(out);
             const update=()=>{out.textContent=counts.map(k=>'Recovery '+k+': '+(localStorage.getItem('ci-recovery-'+k)||'0')).join('; ');};
@@ -88,6 +90,43 @@ jobs:
             });update();
           })();
           """)
+          PY
+          # CI-only startup-loop instrumentation. Do not change the Firefox
+          # launch command, shutdown signals or exit status; just capture the
+          # foreground process return and hold relaunch for this one boot token.
+          cat > ci-startup-instrument.py <<'PY'
+          from pathlib import Path
+          p=Path('/dockerstartup/custom_startup.sh')
+          s=p.read_text()
+          old='        while true\n        do\n'
+          assert s.count(old)==1
+          new='''        ci_token=$(cat /proc/sys/kernel/random/uuid)
+                  printf '%s\\n' "$ci_token" > /tmp/ci-firefox-boot
+                  while true
+                  do
+                      if [ -f "/tmp/ci-firefox-hold-$ci_token" ]; then
+                          sleep 0.2
+                          continue
+                      fi
+          '''
+          s=s.replace(old,new)
+          old='                $START_COMMAND $ARGS $URL\n'
+          assert s.count(old)==1
+          new=old+'''                ci_rc=$?
+                          printf '%s\\n' "$ci_rc" > "/tmp/ci-firefox-exit-$ci_token"
+          '''
+          p.write_text(s.replace(old,new))
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('firefox/Dockerfile.esr')
+          p.write_text(p.read_text()+'''
+          USER root
+          COPY ci-startup-instrument.py /tmp/ci-startup-instrument.py
+          RUN python3 /tmp/ci-startup-instrument.py && rm /tmp/ci-startup-instrument.py && python3 -m venv /opt/ci-marionette && /opt/ci-marionette/bin/pip install --no-cache-dir marionette-driver==3.8.0
+          RUN printf '%s\\n' 'user_pref("remote.prefs.recommended", false);' > /esr-profile/user.js && chown 1000:1000 /esr-profile/user.js && chmod 0600 /esr-profile/user.js
+          USER 1000
+          ''')
           PY
           compose build firefox driver gateway bootstrap
           # Deliberate initialization of this fresh disposable volume only.
@@ -385,7 +424,7 @@ jobs:
               await count(b,tb.tabId,0);
               // Same driver process retains accepted ID after browser loss. After
               // driver restart a new process may forward to the surviving extension.
-              if(['browser','browser-durable','browser-three','browser-seven'].includes(kind)){
+              if(['browser','browser-durable','browser-three','browser-seven','browser-orderly'].includes(kind)){
                 const dup=await call('/commands',{cmd:'tabs.click',container:a,tabId:ta.tabId,selector:'#send',id});
                 assert.equal(dup.status,409);assert.equal(dup.body.error.code,'DUPLICATE_ID');
               }else if(kind==='driver'){
@@ -417,7 +456,7 @@ jobs:
             if(kind==='abort')controller.abort();
             const terminal=await result;
             console.log('INTERRUPTION TERMINAL '+JSON.stringify({kind,...terminal}));
-            if(['browser','browser-durable','browser-three','browser-seven'].includes(kind)){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
+            if(['browser','browser-durable','browser-three','browser-seven','browser-orderly'].includes(kind)){assert.equal(terminal.status,503);assert.equal(terminal.code,'BRIDGE_DISCONNECTED');}
             if(kind==='driver'||kind==='dual'){assert.ok((terminal.status===503&&terminal.code==='BRIDGE_DISCONNECTED')||terminal.status==='transport'||[502,504].includes(terminal.status));}
             if(kind==='abort'){
               assert.equal(terminal.status,'transport');await pending(0);
@@ -445,9 +484,9 @@ jobs:
           cat > "$work/storage-probe.py" <<'PY'
           import json, pathlib, re, sqlite3, sys, time
           root, kind, a, b, mode = sys.argv[1:]
-          assert kind in ('browser','browser-durable','browser-three','browser-seven')
+          assert kind in ('browser','browser-durable','browser-three','browser-seven','browser-orderly')
           assert re.fullmatch(r'firefox-container-\d+',a) and re.fullmatch(r'firefox-container-\d+',b) and a!=b
-          assert mode == 'after-stop'
+          assert mode in ('after-stop','after-native-quit')
           start=time.monotonic()
           def read(cid):
               number=cid.rsplit('-',1)[1]
@@ -467,8 +506,76 @@ jobs:
           assert counts[1]==0,'Other container contains new marker'
           PY
           disk_probe() { sudo python3 "$work/storage-probe.py" "$profile_dir" "$kind" "$context_a" "$context_b" "$1"; }
-          for kind in browser browser-three browser-seven browser-durable driver; do
+          # Attach only to this loopback-only test instance, before the write.
+          # Native Marionette:Quit/eAttemptQuit; no keyboard, consent click,
+          # preference changes, forced OS signal or browser content inspection.
+          cat > "$work/native-quit.py" <<'PY'
+          import json, os, pathlib, time
+          from marionette_driver.marionette import Marionette
+          tmp=pathlib.Path('/tmp')
+          token=(tmp/'ci-firefox-boot').read_text().strip()
+          assert len(token)==36 and all(c in '0123456789abcdef-' for c in token)
+          def parents():
+              result=[]
+              for p in pathlib.Path('/proc').iterdir():
+                  if not p.name.isdigit(): continue
+                  try:
+                      exe=(p/'exe').resolve().name
+                      args=(p/'cmdline').read_bytes().split(b'\0')
+                      if exe in ('firefox','firefox-bin','firefox-esr') and b'-profile' in args and b'/esr-profile' in args and b'-contentproc' not in args:
+                          result.append(int(p.name))
+                  except (OSError,ValueError): pass
+              return result
+          original=parents()
+          assert len(original)==1, 'Expected exactly one Firefox parent with isolated profile'
+          # Refuse non-loopback protocol listeners (port 2828).
+          listeners=[]
+          for file in ('/proc/net/tcp','/proc/net/tcp6'):
+              for line in pathlib.Path(file).read_text().splitlines()[1:]:
+                  parts=line.split()
+                  addr,port=parts[1].split(':')
+                  if port=='0B0C' and parts[3]=='0A': listeners.append(addr)
+          assert listeners and all(a in ('0100007F','00000000000000000000000001000000') for a in listeners)
+          m=Marionette(host='127.0.0.1',port=2828)
+          m.start_session()
+          m.set_context(m.CONTEXT_CHROME)
+          prefs=m.execute_script("""return {recommended: Services.prefs.getBoolPref('remote.prefs.recommended',true), applied: Services.prefs.getBoolPref('remote.prefs.recommended.applied',false), bypass: Services.prefs.getBoolPref('termsofuse.bypassNotification',false)};""")
+          assert prefs=={'recommended':False,'applied':False,'bypass':False},prefs
+          hold=tmp/('ci-firefox-hold-'+token)
+          receipt=tmp/('ci-firefox-exit-'+token)
+          request=tmp/('ci-firefox-request-'+token)
+          assert not hold.exists() and not request.exists()
+          receipt.unlink(missing_ok=True)
+          hold.touch()
+          print('NATIVE QUIT ARMED '+json.dumps({'pid':original[0],'prefs':prefs,'loopback':True}),flush=True)
+          end=time.monotonic()+35
+          while not request.exists():
+              assert time.monotonic()<end,'Native quit request missing'
+              time.sleep(.025)
+          print('NATIVE QUIT REQUEST '+json.dumps({'pid':original[0],'requestedMs':time.time_ns()//1000000,'flag':'eAttemptQuit'}),flush=True)
+          result=m._request_in_app_shutdown(flags=['eAttemptQuit'])
+          print('NATIVE QUIT RESPONSE '+json.dumps(result),flush=True)
+          assert result.get('cause')=='shutdown' and result.get('forced') is False, 'Native quit was not normal'
+          end=time.monotonic()+15
+          while not receipt.exists():
+              assert time.monotonic()<end,'Firefox exit receipt missing'
+              time.sleep(.05)
+          assert receipt.read_text().strip()=='0','Firefox foreground process did not exit zero'
+          assert not parents() and not pathlib.Path('/proc',str(original[0])).exists(), 'Firefox parent still present or relaunched'
+          print('PASS NATIVE PROCESS EXIT '+json.dumps({'pid':original[0],'exit':0,'remainingParents':parents(),'observedMs':time.time_ns()//1000000}),flush=True)
+          PY
+          for kind in browser browser-three browser-seven browser-durable browser-orderly driver; do
             log="$work/interrupt-$kind.log"
+            if [ "$kind" = browser-orderly ]; then
+              compose exec -T firefox /opt/ci-marionette/bin/python - < "$work/native-quit.py" > "$work/native-quit.log" 2>&1 &
+              quit_pid=$!
+              for i in $(seq 1 120); do
+                if grep -Fq 'NATIVE QUIT ARMED' "$work/native-quit.log"; then break; fi
+                kill -0 "$quit_pid" 2>/dev/null || { cat "$work/native-quit.log"; exit 1; }
+                sleep .25
+              done
+              grep -F 'NATIVE QUIT ARMED' "$work/native-quit.log"
+            fi
             interrupt run "$kind" > "$log" 2>&1 &
             client_pid=$!
             for i in $(seq 1 80); do
@@ -490,6 +597,16 @@ jobs:
               echo "STORAGE STOP RECEIPT kind=$kind requestedMs=$(date +%s%3N)"
             fi
             before=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q "$service")")
+            if [ "$kind" = browser-orderly ]; then
+              # This is the only shutdown trigger in the native control.
+              compose exec -T firefox sh -c 'token=$(cat /tmp/ci-firefox-boot); touch "/tmp/ci-firefox-request-$token"'
+              rc=0; wait "$quit_pid" || rc=$?
+              cat "$work/native-quit.log"; test "$rc" -eq 0
+              grep -F 'PASS NATIVE PROCESS EXIT' "$work/native-quit.log"
+              # Container still running but browser is gone, held against relaunch.
+              test "$(docker inspect --format '{{.State.Running}}' "$(compose ps -q firefox)")" = true
+              disk_probe after-native-quit
+            fi
             compose stop -t 10 "$service"
             if [ "$service" = firefox ]; then
               docker inspect --format 'STORAGE STOPPED exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' "$(compose ps -aq firefox)"
@@ -515,7 +632,7 @@ jobs:
             smoke --after-restart
             vnc_probe
           done
-          echo 'PASS: client abort, 15s durability interval and driver recovery; immediate and timed browser outcomes independently retained'
+          echo 'PASS: client abort, 15s durability interval, native orderly quit and driver recovery; immediate and timed browser outcomes independently retained'
           # Both processes must be stopped before either is started. The independent
           # bootstrap client, gateway and named profile survive. No auto-replay.
           log="$work/interrupt-dual.log"
