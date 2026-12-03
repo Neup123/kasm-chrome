@@ -90,6 +90,8 @@ jobs:
           """)
           PY
           compose build firefox driver gateway bootstrap
+          # Deliberate initialization of this fresh disposable volume only.
+          compose run -T --rm --no-deps driver node driver/acceptance-ledger.js --initialize
           compose up -d --no-build init firefox driver gateway
           compose exec -T gateway nginx -v
           compose exec -T firefox firefox-esr --version
