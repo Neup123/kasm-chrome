@@ -373,3 +373,116 @@ test('coordinate commands transit authenticated HTTP/WS and remain replay protec
   }
   ws.close();
 });
+
+
+// The real driver HTTP/WS boundary is exercised with a separately killed Node
+// process. The WebSocket peer is synthetic; full Firefox is covered in hosted CI.
+test('durable acceptance survives SIGKILL after dispatch and rejects exact and rebound IDs without browser frames', { timeout: 30000 }, async t => {
+  const { spawn } = require('node:child_process');
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-kill-'));
+  const ledgerPath = path.join(dir, 'acceptance.sqlite');
+  const children = [];
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill('SIGKILL');
+        await exited;
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  async function start() {
+    const child = spawn(process.execPath, ['-e', [
+      'const {createDriver}=require("./driver/server.js");',
+      'const d=createDriver({apiKey:process.env.TEST_API,wsToken:process.env.TEST_WS,ledgerPath:process.env.TEST_LEDGER,log:()=>{}});',
+      'd.listen(0,"127.0.0.1").then(a=>process.send(a.port));'
+    ].join('')], { cwd: path.join(__dirname, '..'), env: { ...process.env, TEST_API: API_KEY,
+      TEST_WS: WS_TOKEN, TEST_LEDGER: ledgerPath }, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    children.push(child);
+    const port = await Promise.race([
+      once(child, 'message').then(([port]) => port),
+      once(child, 'exit').then(() => { throw new Error('Ledger child exited before listen'); }),
+    ]);
+    return { child, base: 'http://127.0.0.1:' + port, ws: 'ws://127.0.0.1:' + port + '/ws' };
+  }
+  const first = await start();
+  const ws = await browser(first);
+  const completed = { id: 'durable-read', cmd: 'containers.list' };
+  assert.equal((await roundTrip(first, ws, completed, [])).response.status, 200);
+  const mutation = { id: 'durable-pending', cmd: 'tabs.type', container: 'Private Container',
+    tabId: 1, selector: '#private-selector', text: 'private-test-composer-marker' };
+  const received = once(ws, 'message');
+  const pending = post(first, mutation).then(() => 'response', () => 'transport');
+  await received;
+  // Independently read the on-disk database while the command remains pending.
+  const reader = new DatabaseSync(ledgerPath, { readOnly: true });
+  const expected = crypto.createHash('sha256').update(mutation.id).digest('hex');
+  assert.equal(reader.prepare('SELECT digest FROM accepted WHERE digest=?').get(expected).digest, expected);
+  assert.deepEqual(reader.prepare('PRAGMA table_info(accepted)').all().map(row => row.name), ['seq', 'digest', 'accepted_at']);
+  reader.close();
+  assert.equal(fs.statSync(ledgerPath).mode & 0o777, 0o600);
+  for (const value of [API_KEY, WS_TOKEN, mutation.text, mutation.selector, mutation.container, mutation.id])
+    assert.equal(fs.readFileSync(ledgerPath).includes(Buffer.from(value)), false);
+  const exited = once(first.child, 'exit');
+  first.child.kill('SIGKILL');
+  assert.equal((await exited)[1], 'SIGKILL');
+  assert.equal(await pending, 'transport');
+  const second = await start();
+  const replacement = await browser(second);
+  const seen = [];
+  replacement.on('message', raw => seen.push(JSON.parse(raw.toString()).id));
+  for (const request of [completed, mutation, { ...mutation, tabId: 2 }]) {
+    const denied = await post(second, request);
+    assert.equal(denied.status, 409);
+    assert.equal(denied.body.error.code, 'DUPLICATE_ID');
+    assert.match(denied.body.error.message, /outcome may be unknown/);
+  }
+  assert.equal((await roundTrip(second, replacement, { id: 'new-read', cmd: 'containers.list' }, [])).response.status, 200);
+  assert.deepEqual(seen, ['new-read']);
+});
+
+test('ledger write failure latches command dispatch and health closed; no memory fallback', async t => {
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-fault-'));
+  const ledgerPath = path.join(dir, 'acceptance.sqlite');
+  const h = await harness(t, { ledgerPath });
+  const ws = await browser(h);
+  const seen = [];
+  ws.on('message', raw => seen.push(JSON.parse(raw.toString()).id));
+  const fault = new DatabaseSync(ledgerPath);
+  t.after(() => { fault.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  fault.exec("CREATE TRIGGER force_write_failure BEFORE INSERT ON accepted BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END;");
+  const request = { id: 'blocked-mutation', cmd: 'tabs.click', container: 'ChatGPT 1', tabId: 1, selector: '#send' };
+  const denied = await post(h, request);
+  assert.equal(denied.status, 503);
+  assert.equal(denied.body.error.code, 'LEDGER_UNAVAILABLE');
+  assert.equal(fault.prepare('SELECT COUNT(*) AS n FROM accepted').get().n, 0);
+  fault.exec('DROP TRIGGER force_write_failure');
+  assert.equal((await post(h, { ...request, id: 'still-blocked' })).body.error.code, 'LEDGER_UNAVAILABLE');
+  assert.equal((await fetch(h.base + '/healthz')).status, 503);
+  assert.deepEqual(seen, []);
+});
+
+test('append-only capacity survives reopen and corrupt or empty existing ledger is refused', () => {
+  const { openAcceptanceLedger, ACCEPTANCE } = require('../driver/acceptance-ledger.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-capacity-'));
+  const file = path.join(dir, 'acceptance.sqlite');
+  try {
+    let ledger = openAcceptanceLedger(file, 2);
+    assert.equal(ledger.reserve('one'), ACCEPTANCE.ACCEPTED);
+    assert.equal(ledger.reserve('two'), ACCEPTANCE.ACCEPTED);
+    ledger.close();
+    ledger = openAcceptanceLedger(file, 2);
+    assert.equal(ledger.reserve('one'), ACCEPTANCE.DUPLICATE);
+    assert.equal(ledger.reserve('three'), ACCEPTANCE.FULL);
+    assert.equal(ledger.has('three'), false);
+    ledger.close();
+    fs.writeFileSync(file, 'invalid database');
+    assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    fs.writeFileSync(file, '');
+    assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    assert.throws(() => openAcceptanceLedger(path.join(dir, 'missing', 'db')), /could not be opened safely/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
