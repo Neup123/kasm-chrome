@@ -49,6 +49,8 @@ services:
       DRIVER_API_KEY_FILE: /run/secrets/driver_api_key
     expose:
       - "8080"
+    volumes:
+      - driver-ledger:/var/lib/kasm-driver
     secrets:
       - source: driver_managed_storage
         target: driver_managed_storage
@@ -83,6 +85,9 @@ services:
       - traefik.http.services.kasm-agent-api.loadbalancer.server.scheme=http
 
 volumes:
+  driver-ledger:
+    external: true
+    name: ${KASM_DRIVER_LEDGER_VOLUME}
   kasm-profile:
     external: true
     name: ${KASM_PROFILE_VOLUME}

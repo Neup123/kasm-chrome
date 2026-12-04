@@ -54,8 +54,17 @@ If the page requires login, the owner signs in once in that named container.
 | `BUSY` / `QUEUE_FULL` | Wait for in-flight work; avoid creating a retry storm |
 
 The extension reconnects automatically with bounded backoff. A driver or app
-restart discards pending requests and never replays them. After restart verify
-the same container IDs and fixture sessions before continuing a workflow.
+restart discards pending requests and never replays them. Accepted IDs are
+reserved in the durable driver ledger before dispatch, including timed-out,
+disconnected and successful requests. HTTP 409 means accepted previously,
+not that the browser action succeeded. Use explicit unique caller IDs for
+mutations. Never change IDs just to retry an ambiguous operation; inspect the
+actual application state, obtain operator resolution if uncertain, and use
+a new ID only for a genuinely new action. LEDGER_UNAVAILABLE (503) blocks
+new dispatch until storage is repaired and the driver restarted; BUSY (429)
+at the lifetime capacity requires operator intervention. No automatic expiry
+or deletion of acceptance receipts. See [deployment and rollback](DEPLOYMENT.md).
+After restart verify the same container IDs and fixture sessions before continuing.
 
 ## Verify separation without logins
 
@@ -85,3 +94,31 @@ in chat. Use the API client with a mounted secret file.
 Use the [deployment guide](DEPLOYMENT.md) for rollback. Retain the previous
 image digest and exact deployment settings. Never delete the existing home
 volume, run `down -v`, or start a second Firefox against the same profile.
+
+
+## Candidate ESR planned shutdown (requires acceptance)
+
+For a planned stop, quiesce callers and reconcile any pending or ambiguous
+actions. On the isolated ESR candidate only, from the reviewed checkout run
+`bash scripts/planned-stop-esr.sh PROJECT COMPOSE_FILE PROJECT_DIRECTORY`.
+Use the exact isolated Compose project and file. Serialize this operation
+with all other container lifecycle operations; do not run it during a
+redeploy. The script resolves exactly one running Firefox container, invokes
+the session-user hook, checks exit 0 and `SHUTDOWN VERIFIED`, rechecks the
+same container boot, stops that exact container, and verifies it stopped.
+A hook refusal or missing receipt is terminal failure and requests no stop.
+A stop failure requires operator reconciliation; never retry blindly.
+Do not treat a native Compose `pre_stop` hook as an interlock without
+verifying the installed Compose version and lifecycle operation. The hook uses Kasm's existing window-manager close
+mechanism, restricted to normal Firefox windows owned by the exact parent.
+It holds relaunch and waits for the real foreground return code and process
+exit. It never clicks or dismisses a dialog or sends a force-kill signal.
+On nonzero exit do not stop, restart, recreate or deploy over the browser:
+inspect the desktop and reconcile with the authorized operator. A hold may
+remain to prevent silent relaunch; do not remove it until the operator has
+resolved the interruption. The hold is per startup, not profile data.
+This is a candidate explicit planned-stop procedure, not integrated with
+Coolify automatic deployment. Direct Docker stop and other orchestrators
+can bypass it. The boot recheck is not atomic with stop; external concurrent
+operations are excluded. It does not guarantee
+crash durability or exactly-once external actions.
