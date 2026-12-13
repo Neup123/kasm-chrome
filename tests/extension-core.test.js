@@ -4,6 +4,11 @@ const assert = require('node:assert/strict');
 const protocol = require('../extension/protocol');
 const { createRouter } = require('../extension/core');
 
+function browserEvent() {
+  const listeners=[];
+  return {addListener:fn=>listeners.push(fn),emit:(...args)=>listeners.forEach(fn=>fn(...args))};
+}
+
 function harness() {
   const identities = [{ name: 'ChatGPT 1', cookieStoreId: 'firefox-container-1', color: 'blue', icon: 'fingerprint' },
     { name: 'ChatGPT 2', cookieStoreId: 'firefox-container-2', color: 'orange', icon: 'fingerprint' }];
@@ -28,6 +33,8 @@ function harness() {
       update: async (id, args) => { const item = identities.find(item => item.cookieStoreId === id); Object.assign(item, args); return item; }
     },
     tabs: {
+      onActivated:browserEvent(),onUpdated:browserEvent(),onRemoved:browserEvent(),onDetached:browserEvent(),onReplaced:browserEvent(),
+      captureVisibleTab:async (windowId,options)=>{calls.push(['capture',windowId,options]);return 'data:image/jpeg;base64,/9j/2Q==';},
       get: async id => { if (!tabs.has(id)) throw Error('missing'); return { ...tabs.get(id) }; },
       query: async ({ cookieStoreId }) => [...tabs.values()].filter(tab => tab.cookieStoreId === cookieStoreId),
       create: async args => { calls.push(['createTab', args]); const item = { ...args, id: nextTab++ }; tabs.set(item.id, item); return item; },
@@ -159,5 +166,111 @@ test('coordinate commands preserve document routing and container isolation',asy
     await assert.rejects(h.router.dispatch(request(cmd,{tabId:22,...fields})),{code:'CONTAINER_MISMATCH'});
     await h.router.dispatch(request(cmd,{tabId:11,...fields}));
     assert.equal(h.calls.find(c=>c[0]==='send')[2].command.cmd,cmd);
+  }
+});
+
+function screenshotHarness() {
+  const h=harness(),tab=h.tabs.get(11);
+  Object.assign(tab,{active:true,windowId:7,status:'complete'});
+  const send=h.browser.tabs.sendMessage;
+  h.browser.tabs.sendMessage=async (id,message)=>{
+    if(message.command.cmd!=='tabs.screenshot') return send(id,message);
+    h.calls.push(['send',id,message]);
+    return {ok:true,result:{viewport:{width:1024,height:768},scrollX:0,scrollY:0}};
+  };
+  return {...h,tab,arm:()=>h.router.authorizeScreenshot({...tab}),shot:fields=>h.router.dispatch(request('tabs.screenshot',{tabId:11,...fields}))};
+}
+
+test('mode commands use the existing exact container and document route',async()=>{
+  const h=harness();
+  for(const [cmd,fields] of [['tabs.getMode',{}],['tabs.setMode',{mode:'Work'}]]){
+    await h.router.dispatch(request(cmd,{tabId:11,...fields}));
+    const sent=h.calls.filter(call=>call[0]==='send').at(-1);
+    assert.equal(sent[1],11);assert.equal(sent[2].command.cmd,cmd);assert.equal(sent[2].documentToken,'document-1');
+  }
+  await assert.rejects(h.router.dispatch(request('tabs.setMode',{tabId:22,mode:'Chat'})),{code:'CONTAINER_MISMATCH'});
+});
+
+test('native screenshot requires local grant, exact target and bounded native options',async()=>{
+  const h=screenshotHarness();
+  await assert.rejects(h.shot(),{code:'SCREENSHOT_NOT_AUTHORIZED'});
+  assert.equal(h.arm(),true);
+  assert.deepEqual(await h.shot({scale:0.5}),{mimeType:'image/jpeg',dataUrl:'data:image/jpeg;base64,/9j/2Q==',viewport:{width:1024,height:768},scale:0.5});
+  assert.deepEqual(h.calls.filter(c=>c[0]==='capture'),[['capture',7,{format:'jpeg',quality:70,scale:0.5}]]);
+  assert.equal(h.calls.filter(c=>c[0]==='send').length,2);
+  assert.ok(!h.calls.some(c=>c[0]==='updateTab'));
+  assert.equal(h.arm(),false);
+  await assert.rejects(h.shot(),{code:'SCREENSHOT_NOT_AUTHORIZED'});
+});
+
+test('screenshot excludes wrong stores, outside origins, inactive targets and expired grants',async()=>{
+  const h=screenshotHarness();
+  assert.equal(h.router.authorizeScreenshot({id:44,windowId:7,cookieStoreId:'firefox-container-1',url:'https://example.com/',active:true,status:'complete'}),false);
+  assert.equal(h.arm(),true);
+  await assert.rejects(h.shot({tabId:22}),{code:'CONTAINER_MISMATCH'});
+  await assert.rejects(h.shot({tabId:44}),{code:'URL_FORBIDDEN'});
+  h.tab.active=false;
+  await assert.rejects(h.shot(),{code:'SCREENSHOT_TARGET_CHANGED'});
+  h.tab.active=true;h.tick(901001);
+  await assert.rejects(h.shot({deadline:1000000}),{code:'SCREENSHOT_NOT_AUTHORIZED'});
+  assert.ok(!h.calls.some(c=>c[0]==='capture'));
+});
+
+test('screenshot local authorization is invalidated on navigation, activation or detach',async()=>{
+  for(const emit of [h=>h.browser.tabs.onActivated.emit({tabId:22,windowId:7}),
+    h=>h.browser.tabs.onUpdated.emit(11,{status:'loading'}),h=>h.browser.tabs.onRemoved.emit(11),
+    h=>h.browser.tabs.onDetached.emit(11),h=>h.browser.tabs.onUpdated.emit(11,{url:h.tab.url})]){
+    const h=screenshotHarness();assert.equal(h.arm(),true);emit(h);
+    await assert.rejects(h.shot(),{code:'SCREENSHOT_NOT_AUTHORIZED'});
+    assert.ok(!h.calls.some(c=>c[0]==='capture'));
+  }
+});
+
+test('screenshot discards an image on transient tab switching during native capture',async()=>{
+  const h=screenshotHarness();assert.equal(h.arm(),true);
+  h.browser.tabs.captureVisibleTab=async ()=>{
+    h.browser.tabs.onActivated.emit({tabId:22,windowId:7});
+    h.browser.tabs.onActivated.emit({tabId:11,windowId:7});
+    return 'data:image/jpeg;base64,/9j/2Q==';
+  };
+  await assert.rejects(h.shot(),{code:'SCREENSHOT_NOT_AUTHORIZED'});
+});
+
+test('screenshot rejects document change, changed geometry and sensitive preflight',async()=>{
+  for(const [phase,code] of [['before','SCREENSHOT_SENSITIVE_PAGE'],['after','TARGET_CHANGED'],['scroll','SCREENSHOT_TARGET_CHANGED']]){
+    const h=screenshotHarness();assert.equal(h.arm(),true);
+    let count=0;const send=h.browser.tabs.sendMessage;
+    h.browser.tabs.sendMessage=async (...args)=>{
+      count++;
+      if(phase==='before'||(phase==='after'&&count===2)) return {ok:false,error:{code,message:'guard failed'}};
+      const response=await send(...args);
+      if(phase==='scroll'&&count===2)response.result.scrollY=10;
+      return response;
+    };
+    await assert.rejects(h.shot(),{code});
+    assert.equal(h.calls.filter(c=>c[0]==='capture').length,phase==='before'?0:1);
+  }
+});
+
+test('screenshot rejects oversize, invalid and native-denied image results without returning pixels',async()=>{
+  for(const [image,code] of [['data:image/jpeg;base64,'+'A'.repeat(protocol.LIMITS.maxMessageBytes),'SCREENSHOT_TOO_LARGE'],
+    ['data:image/png;base64,AAAA','SCREENSHOT_INVALID_IMAGE'],['data:image/jpeg;base64,invalid!','SCREENSHOT_INVALID_IMAGE']]){
+    const h=screenshotHarness();assert.equal(h.arm(),true);h.browser.tabs.captureVisibleTab=async()=>image;
+    await assert.rejects(h.shot(),{code});
+  }
+  const h=screenshotHarness();assert.equal(h.arm(),true);
+  h.browser.tabs.captureVisibleTab=async()=>{throw Error('private native message');};
+  await assert.rejects(h.shot(),{code:'SCREENSHOT_CAPTURE_FAILED'});
+  await assert.rejects(h.shot(),{code:'SCREENSHOT_NOT_AUTHORIZED'});
+});
+
+test('screenshot discards capture if command expires or connection changes',async()=>{
+  for(const kind of ['deadline','connection']){
+    const h=screenshotHarness();assert.equal(h.arm(),true);let current=true;
+    h.browser.tabs.captureVisibleTab=async()=>{
+      if(kind==='deadline')h.tick(10001);else current=false;
+      return 'data:image/jpeg;base64,/9j/2Q==';
+    };
+    await assert.rejects(h.router.dispatch(request('tabs.screenshot',{tabId:11}),{isCurrent:()=>current}),{code:kind==='deadline'?'COMMAND_EXPIRED':'CONNECTION_CHANGED'});
   }
 });

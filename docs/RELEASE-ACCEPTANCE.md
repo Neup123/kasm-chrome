@@ -51,3 +51,23 @@ Rebuild both images from the same reviewed signed source when a future
 deployment is separately authorized. No new environment setting or
 credential is required. Existing tabs remain untouched by the bootstrap.
 No signing, live acceptance or deployment is authorized by this change.
+
+## Additional mode and screenshot acceptance
+
+After a source-matching signed candidate is installed and the approved
+isolated driver is ready, use the actual dedicated test account and a fresh
+idle ChatGPT tab with both supported modes available. Require getMode readback,
+setMode Chat -> Work -> Chat and independent UI selected-state evidence; if
+the account lacks Work or the DOM contract is different, record the exact
+blocker rather than guessing. Do not submit a task or select Pro. Retain the
+existing effort and approval criteria unchanged.
+
+For screenshots, the local operator clicks the toolbar action on the
+authorized named tab. Verify native JPEG response, decoded nonempty
+recognizable pixels corresponding to the intended viewport, and compare
+against an independent visual check. Exercise wrong-container, revoked
+grant, same-URL reload, tab switch and oversized reply rejection. Do not
+store private page pixels or credentials in Git; use a sanitized synthetic
+fixture for durable image evidence. No local gesture or real Firefox capture
+has been performed by the mocked candidate tests; AMO and live driver gates
+remain separate.

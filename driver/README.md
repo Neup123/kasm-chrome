@@ -185,3 +185,17 @@ Effort drag and approval use the same hit-test primitives; the approval
 options trigger is hit near its right edge and the verified conversation
 menu item is hit-tested before activation. These are synthetic events
 (`isTrusted=false`); isolated real application verification remains required.
+
+### Chat/Work mode and native viewport screenshots
+
+The shared protocol supports tabs.getMode and tabs.setMode (mode Chat or Work).
+Both are ChatGPT-only and use the existing document binding; setMode changes
+one verified option and requires UI readback. The command does not change
+effort or send a prompt. Native tabs.screenshot returns mimeType, JPEG dataUrl,
+CSS viewport and scale under the same authenticated API, only after local
+toolbar authorization for the exact active named tab. The extension enforces
+the scoped grant and size limits; the driver continues to enforce its existing
+message-size and replay bounds. Screenshot bytes are not audit-logged or
+persisted. See the [operator guide](../docs/OPERATIONS.md#mode-and-screenshots)
+for authorization and failure handling. Live acceptance is not established by
+mocked API/DOM tests.

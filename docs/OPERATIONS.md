@@ -85,3 +85,38 @@ in chat. Use the API client with a mounted secret file.
 Use the [deployment guide](DEPLOYMENT.md) for rollback. Retain the previous
 image digest and exact deployment settings. Never delete the existing home
 volume, run `down -v`, or start a second Firefox against the same profile.
+
+## Mode and screenshots
+
+Use `tabs.getMode` with the exact container and tab ID to read the current
+Chat/Work mode. On an idle tab, send `tabs.setMode` with `mode: "Chat"` or
+`mode: "Work"` and require verified readback; use a new request ID for each
+new operation. No model or thinking-effort change is implied. Do not switch a
+running conversation or blindly retry a failed switch. Work availability is
+controlled by ChatGPT and account/workspace entitlement.
+
+For a real screenshot, the local operator must select the intended named
+allowed-origin tab and click the Firefox Kasm Agent toolbar action. This
+temporarily grants native activeTab access and enables one in-memory capture
+authorization for that exact active document (up to 15 minutes). A second
+click toggles it off. A tab switch, navigation, close, detach or native
+capture refusal revokes it; the agent cannot grant itself access. No all_urls
+permission is requested. Only enable screenshots if visible data may be shared
+with the authenticated controller.
+
+Example command (substitute the actual container/tab ID):
+
+```json
+{"cmd":"tabs.screenshot","container":"ChatGPT 1","tabId":12,"scale":0.5}
+```
+
+The result contains mimeType, JPEG dataUrl, CSS viewport and scale. Decode the
+data URL locally if a file is required; do not log it or store private images
+in GitHub. It captures only the visible page viewport, not browser chrome,
+other tabs or the desktop. Screenshots of rendered credential fields or
+embedded browsing contexts are refused. For SCREENSHOT_TOO_LARGE choose a
+smaller supported scale. For SCREENSHOT_NOT_AUTHORIZED or
+SCREENSHOT_CAPTURE_FAILED, recheck local authorization. For
+SCREENSHOT_TARGET_CHANGED, inspect the target rather than repeating a stale
+capture. Do not enable screenshots on a login page. Native live acceptance is
+required separately from mocked routing and DOM tests.

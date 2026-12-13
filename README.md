@@ -96,6 +96,9 @@ container IDs when issuing subsequent commands.
 | `tabs.type` | `container`, `tabId`, `selector`, `text` | `clear` | Native setter/editing plus input/change events; verify retained text |
 
 | `tabs.setEffort` | `container`, `tabId`, `effort` | None | Verified composer effort label |
+| `tabs.getMode` | `container`, `tabId` | None | Verified Chat/Work selection |
+| `tabs.setMode` | `container`, `tabId`, `mode` | None | Explicit Chat or Work with readback |
+| `tabs.screenshot` | `container`, `tabId` | `scale` | Bounded native JPEG of the locally authorized active tab |
 | `tabs.approve` | `container`, `tabId` | `service` | Inspect prompt or explicitly grant full-conversation authority |
 | `tabs.key` | `container`, `tabId`, `key` | None | Synthetic DOM keydown/keyup |
 
@@ -111,7 +114,9 @@ in-flight action. Default-store tabs and unrelated origins are excluded.
 
 Host permissions are exactly `https://chatgpt.com/*` and `http://driver/*`.
 Runtime validation restricts the latter to `http://driver:8080`. No broad
-`<all_urls>` or browser-wide tab-reading permission is requested.
+`<all_urls>` or browser-wide tab-reading permission is requested. Screenshot
+capture uses Firefox's temporary user-gesture `activeTab` permission; see the
+[operator guide](docs/OPERATIONS.md#mode-and-screenshots).
 
 ### The `tabs.eval` signing limitation
 

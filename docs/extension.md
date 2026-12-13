@@ -174,3 +174,63 @@ The two identification corrections are evaluated together in [combined effort ev
 ## Generic Thinking effort label (combined unsigned candidate)
 
 When the uniquely identified composer control displays only Thinking effort or Effort, no default is assumed. The fallback requires exactly one explicit aria-controls ID, a unique associated open effort popup, and one visible named slider with an exact supported aria-valuetext (Low, Medium or High). A supported value is required before any drag; the verified track must belong to that slider. An unsupported or conflicting trigger label never uses this fallback. The same level returns an unchanged verified result. After a drag, only an exact composer label or the same still-associated slider's exact value confirms success. A closed popup and unchanged generic label are not proof; do not retry an uncertain mutation automatically. Missing, unsupported or ambiguous evidence fails closed. This is a synthetic fixture contract, not verified live markup. See [generic effort evidence](GENERIC-EFFORT-EVIDENCE.md). No signing, runtime verification or deployment is authorized.
+
+## Mode and native screenshot candidate (unsigned)
+
+Mode is an externally owned UI state, not a driver preference or a model choice.
+The only supported values are Chat and Work, defined by the shared protocol.
+The driver never chooses Pro, changes effort, submits a prompt or stops a run
+as a side effect of selecting mode.
+
+| Observed mode | Requested mode | Action / verification |
+|---|---|---|
+| Chat | Chat | No write; exact selected-state readback |
+| Work | Work | No write; exact selected-state readback |
+| Chat | Work | One verified hit-tested option click; require Work readback |
+| Work | Chat | One verified hit-tested option click; require Chat readback |
+| Unknown/ambiguous | Either | Reject; do not activate an option |
+
+`tabs.getMode` reads the explicit accessible group (tablist, radiogroup or
+pressed-button group) or a Mode: Chat/Work menu trigger. A menu must be linked
+by unique aria-controls and its two radio items must agree with the current
+trigger before switching. Exact labels and selected attributes are mandatory;
+unrelated navigation, dialogs and conversation content are excluded. Unknown
+markup, conflicting labels, extra options, changed document or unverifiable
+readback fails closed. These contracts are tested with synthetic DOM; actual
+ChatGPT UI and account eligibility remain live acceptance gates.
+
+`tabs.screenshot` uses native Firefox captureVisibleTab (Firefox 126+ supports
+activeTab). The extension adds only the temporary API permission activeTab and
+a browser toolbar action; its permanent host allowlist is unchanged. The
+alternative captureTab requires all_urls and is intentionally not used.
+No driver command can create or extend the local capture grant.
+
+| Capture authorization | Event | Next authorization |
+|---|---|---|
+| None / expired | Eligible named active allowed-origin tab toolbar click | Exact tab, window, cookie store and URL; 15-minute in-memory grant |
+| Granted | Same toolbar click | None |
+| Granted | Other tab selected, navigation, removal, detach, replacement or expiration | None |
+| Granted | Native capture refusal | None |
+| Granted | Explicit guarded screenshot command | Unchanged; only requested image returned |
+
+The sole grant writer is the router's setScreenshotGrant function. The grant
+never persists or transfers across a restart. The exact active tab is checked
+before and after native capture; the same bound document must answer both
+pre/post context probes. A navigation or activation event invalidates the grant
+even if the tab switches back. A changed viewport, rendered credential field,
+embedded browsing context, expired command or lost connection discards the
+image. No activation of another tab occurs. Native screenshot is a visible
+viewport JPEG, not a desktop, browser chrome, full-page or hidden-tab image.
+Allowed scale values are 0.25, 0.5, 0.75 and 1 (default 1), with quality 70,
+a 16-megapixel upper bound, and the existing 512 KiB transport limit. Pixel
+data is returned only to the authenticated requesting controller; it is not
+persisted or logged by the driver. This is not a guarantee of content
+redaction: only authorize a tab whose visible content is appropriate to share.
+A returned viewport is in CSS pixels, not guaranteed to match JPEG pixels at
+every browser zoom. No remote login, permission escalation or arbitrary code.
+
+References: [native captureVisibleTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab),
+[activeTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/activeTab_permission),
+[ImageDetails](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails),
+[captureTab permission limitation](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureTab).
+Native capture and live Chat/Work UI have not been accepted by synthetic tests.

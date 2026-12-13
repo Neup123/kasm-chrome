@@ -88,3 +88,18 @@ Local tests cover API auth, WebSocket protocol, timeouts, reconnect logic,
 container dispatch, DOM operations and packaging. They cannot prove Firefox
 Release signature acceptance, Kasm first boot, production ChatGPT behavior,
 Traefik/Authelia settings, live volume persistence or rollback.
+
+## Candidate mode and screenshot controls
+
+The requested new mode is an external UI state, not a persisted driver state:
+the shared protocol allows only Chat and Work; the packaged setMode transition
+writer clicks once and confirms selected-state readback, while getMode reads
+without mutation. Unknown/ambiguous markup cannot transition. The screenshot
+grant machine and single writer are documented in the extension guide.
+Reuse native Firefox activeTab plus captureVisibleTab and existing
+authenticated named-container/document routing; no all_urls, arbitrary code,
+desktop/framebuffer access, automatic tab activation or screenshot persistence.
+The local user gesture is a deliberate boundary. Update API schema, operator
+guide, AMO disclosure and acceptance checklist in the same change.
+Real ChatGPT and native image acceptance require the separately authorized
+isolated signed environment.

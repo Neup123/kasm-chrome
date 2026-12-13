@@ -30,8 +30,14 @@ page content never appear in logs. The internal transport is plain WebSocket
 as required by this deployment design; Mozilla must assess whether this
 same-host container boundary meets its remote-transport policy.
 
-Page text, tab URLs, controller-requested input results, and ChatGPT conversation
-content may be sent to the private driver. The manifest declares website
+Page text, tab URLs, controller-requested input results, native visible-viewport
+JPEG screenshots, and ChatGPT conversation content may be sent to the private
+driver. Screenshot capture requires an explicit local toolbar click, temporary
+activeTab access and a scoped in-memory authorization (15 minutes or until tab
+switch/navigation/revocation). Only the named allowed-origin active tab may be
+captured; rendered credential fields and embedded browsing contexts are refused.
+Image data is sent only in response to an authenticated screenshot request and
+is not logged or persisted by the driver. The manifest declares website
 content, website activity, browsing activity, and personal communications.
 The add-on has no telemetry, analytics, advertising, or third-party data sink.
 
@@ -41,6 +47,7 @@ The add-on has no telemetry, analytics, advertising, or third-party data sink.
 |---|---|
 | `contextualIdentities` and `cookies` | Mozilla requires both to create/query named containers and use their `cookieStoreId`; the add-on does not enumerate login cookies |
 | `storage` | Read administrator-provided `storage.managed` connection settings |
+| `activeTab` | Temporary permission for native visible-tab capture after an explicit local toolbar click; no permanent all-sites access |
 | `https://chatgpt.com/*` | Read requested page text and perform fixed DOM operations in named containers |
 | `http://driver/*` | Exercise private placeholder pages used for container and DOM verification; runtime origin checks restrict the port to 8080 |
 

@@ -373,3 +373,20 @@ test('coordinate commands transit authenticated HTTP/WS and remain replay protec
   }
   ws.close();
 });
+
+test('mode and screenshot commands transit the authenticated driver and preserve replay guard',async t=>{
+  const h=await harness(t),ws=await browser(h);
+  for(const [i,cmd,fields,result] of [
+    [1,'tabs.getMode',{}, {mode:'Chat',verified:true}],
+    [2,'tabs.setMode',{mode:'Work'}, {mode:'Work',previous:'Chat',changed:true,verified:true}],
+    [3,'tabs.screenshot',{scale:0.5},{mimeType:'image/jpeg',dataUrl:'data:image/jpeg;base64,/9j/2Q==',viewport:{width:1024,height:768},scale:0.5}]
+  ]){
+    const command={id:'mode-shot-'+i,cmd,container:'ChatGPT 1',tabId:1,...fields};
+    const r=await roundTrip(h,ws,command,result);
+    assert.equal(r.response.status,200);assert.equal(r.dispatched.cmd,cmd);
+    assert.equal((await post(h,command)).status,409);
+  }
+  assert.equal((await post(h,{id:'bad-mode',cmd:'tabs.setMode',container:'ChatGPT 1',tabId:1,mode:'Pro'})).status,400);
+  assert.equal((await post(h,{id:'bad-scale',cmd:'tabs.screenshot',container:'ChatGPT 1',tabId:1,scale:2})).status,400);
+  ws.close();
+});

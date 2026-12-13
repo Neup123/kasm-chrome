@@ -18,12 +18,14 @@
   const COMMANDS = Object.freeze([
     'containers.ensure', 'containers.list', 'tabs.create', 'tabs.navigate',
     'tabs.close', 'tabs.list', 'tabs.readText', 'tabs.eval', 'tabs.click', 'tabs.type',
-    'tabs.setEffort', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive'
+    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive'
   ]);
   const COLORS = Object.freeze(['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar']);
   const ICONS = Object.freeze(['fingerprint', 'briefcase', 'dollar', 'cart', 'circle', 'gift', 'vacation', 'food']);
   const PROBES = Object.freeze(['page', 'elements', 'storage']);
   const EFFORTS = Object.freeze(['Low', 'Medium', 'High']);
+  const MODES = Object.freeze(['Chat', 'Work']);
+  const SCREENSHOT_SCALES = Object.freeze([0.25, 0.5, 0.75, 1]);
   const KEY_PATTERN = '^(?:(?:Ctrl|Alt|Shift|Meta)\\+)*(?:Escape|Enter|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Tab|Backspace|Delete|Home|End|PageUp|PageDown|[A-Z0-9])$';
   const SERVICE_PATTERN = '^[A-Za-z0-9][A-Za-z0-9 ._&-]{0,79}$';
   const COMMON_FIELDS = ['id', 'cmd', 'container', 'deadline', 'timeoutMs'];
@@ -35,7 +37,9 @@
     'tabs.eval': ['tabId', 'probe', 'selector'],
     'tabs.click': ['tabId', 'selector'],
     'tabs.type': ['tabId', 'selector', 'text', 'clear'],
-    'tabs.setEffort': ['tabId', 'effort'], 'tabs.approve': ['tabId', 'service'],
+    'tabs.setEffort': ['tabId', 'effort'],
+    'tabs.getMode': ['tabId'], 'tabs.setMode': ['tabId', 'mode'],
+    'tabs.screenshot': ['tabId', 'scale'], 'tabs.approve': ['tabId', 'service'],
     'tabs.key': ['tabId', 'key'],
     'tabs.inspectAt': ['tabId', 'x', 'y'], 'tabs.clickAt': ['tabId', 'x', 'y', 'inspectionId'],
     'tabs.mapInteractive': ['tabId']
@@ -120,6 +124,14 @@
       if (!EFFORTS.includes(input.effort)) fail('INVALID_COMMAND', 'effort must be Low, Medium, or High.');
       result.effort = input.effort;
     }
+    if (input.cmd === 'tabs.setMode') {
+      if (!MODES.includes(input.mode)) fail('INVALID_COMMAND', 'mode must be Chat or Work.');
+      result.mode = input.mode;
+    }
+    if (input.cmd === 'tabs.screenshot' && input.scale !== undefined) {
+      if (!SCREENSHOT_SCALES.includes(input.scale)) fail('INVALID_COMMAND', 'Unsupported screenshot scale.');
+      result.scale = input.scale;
+    }
     if (input.cmd === 'tabs.approve' && input.service !== undefined) {
       if (typeof input.service !== 'string' || !new RegExp(SERVICE_PATTERN).test(input.service) || input.service.trim() !== input.service)
         fail('INVALID_COMMAND', 'service must be the exact bounded service name.');
@@ -148,5 +160,5 @@
     }
     return result;
   }
-  return Object.freeze({ PROTOCOL_VERSION, EXTENSION_ID, WS_URL, isValidSecret, LIMITS, COMMANDS, FIELDS, COLORS, ICONS, PROBES, EFFORTS, KEY_PATTERN, SERVICE_PATTERN, ProtocolError, validateCommand, isAllowedUrl });
+  return Object.freeze({ PROTOCOL_VERSION, EXTENSION_ID, WS_URL, isValidSecret, LIMITS, COMMANDS, FIELDS, COLORS, ICONS, PROBES, EFFORTS, MODES, SCREENSHOT_SCALES, KEY_PATTERN, SERVICE_PATTERN, ProtocolError, validateCommand, isAllowedUrl });
 });

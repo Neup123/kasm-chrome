@@ -7,11 +7,17 @@
     "contextualIdentities",
     "cookies",
     "storage",
+    "activeTab",
     "https://chatgpt.com/*",
     "http://driver/*"
   ],
   "background": {
-    "scripts": ["protocol.js", "core.js", "transport.js", "background.js"],
+    "scripts": [
+      "protocol.js",
+      "core.js",
+      "transport.js",
+      "background.js"
+    ],
     "persistent": true
   },
   "content_security_policy": "default-src 'none'; script-src 'self'; object-src 'none'; connect-src ws://driver:8080; base-uri 'none'",
@@ -20,11 +26,19 @@
       "id": "kasm-agent@chabad.gr",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
-        "required": ["websiteContent", "websiteActivity", "browsingActivity", "personalCommunications"]
+        "required": [
+          "websiteContent",
+          "websiteActivity",
+          "browsingActivity",
+          "personalCommunications"
+        ]
       }
     },
     "gecko_android": {
       "strict_min_version": "142.0"
     }
+  },
+  "browser_action": {
+    "default_title": "Kasm Agent: toggle screenshots for this active tab (15 minutes)"
   }
 }

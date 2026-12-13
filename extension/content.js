@@ -608,6 +608,133 @@
         "The grant was activated but the approval form did not disappear; inspect before retrying.");
       return {found:true,approved:true,scope:"conversation",question,description,service:request.service};
     }
+
+    // Explicit, bounded semantic controls only. Never search arbitrary Chat/Work
+    // text, recents filters, a model picker or conversation messages.
+    const modeGroupLabel = /^(?:chatgpt |conversation )?mode$/i;
+    const modeTriggerLabel = /^(?:chatgpt |conversation )?mode\s*:\s*(Chat|Work)$/i;
+    const modeExcluded = 'nav,aside,[role=navigation],[role=dialog],[role=log],[role=feed],[data-message-author-role]';
+    function explicitName(element) {
+      const label=normalized(element.getAttribute("aria-label")||"");
+      const refs=normalized(element.getAttribute("aria-labelledby")||"").split(" ").filter(Boolean);
+      if (!refs.length) return label;
+      const names=refs.map(id=>{
+        const nodes=Array.from(doc.querySelectorAll("[id]")).filter(node=>node.id===id);
+        return nodes.length===1 ? normalized(textOf(nodes[0])) : "";
+      });
+      const referenced=names.every(Boolean)?names.join(" "):"";
+      return referenced && (!label||label===referenced)?referenced:"";
+    }
+    function exactMode(value) {
+      return protocol.MODES.find(mode=>mode.toLowerCase()===normalized(value||"").toLowerCase())||null;
+    }
+    function modeOptions(root, selector, attribute) {
+      const options=matches(root,selector);
+      if (options.length!==protocol.MODES.length) fail("MODE_OPTIONS_UNVERIFIED","Exactly two supported mode options must be visible.");
+      const mapped=options.map(element=>{
+        const labels=[explicitName(element),normalized(textOf(element))].filter(Boolean).map(exactMode);
+        if (!labels.length||!labels.every(label=>label&&label===labels[0])||element.matches("a[href],input,textarea,select")||
+            element.querySelector("a[href],input,textarea,select"))
+          fail("MODE_OPTIONS_UNVERIFIED","Mode option labels or controls are not exact.");
+        const selected=element.getAttribute(attribute);
+        if (selected!=="true"&&selected!=="false") fail("MODE_CURRENT_UNKNOWN","The selected mode is not explicitly marked.");
+        return {element,mode:labels[0],selected:selected==="true"};
+      });
+      if (new Set(mapped.map(option=>option.mode)).size!==protocol.MODES.length||
+          mapped.filter(option=>option.selected).length!==1)
+        fail("MODE_CURRENT_UNKNOWN","Exactly one supported mode must be selected.");
+      return {options:mapped,mode:mapped.find(option=>option.selected).mode};
+    }
+    function modePicker(allowMissing=false) {
+      const groups=matches(doc,'[role=tablist],[role=radiogroup],[role=group]')
+        .filter(group=>!group.closest(modeExcluded+', [role=menu]')&&modeGroupLabel.test(explicitName(group)));
+      const triggers=matches(doc,'button[aria-haspopup=menu][aria-controls],[role=button][aria-haspopup=menu][aria-controls]')
+        .filter(trigger=>!trigger.closest(modeExcluded+', [role=menu]')&&modeTriggerLabel.test(explicitName(trigger)));
+      if (!groups.length&&!triggers.length&&allowMissing) return null;
+      if (groups.length+triggers.length!==1)
+        fail("MODE_PICKER_NOT_UNIQUE","No unique explicitly named Chat/Work picker was found.");
+      if (groups.length) {
+        const group=groups[0],role=group.getAttribute("role");
+        const selector=role==="tablist"?'[role=tab]':role==="radiogroup"?'[role=radio]':'button[aria-pressed],[role=button][aria-pressed]';
+        const attribute=role==="tablist"?"aria-selected":role==="radiogroup"?"aria-checked":"aria-pressed";
+        const selected=modeOptions(group,selector,attribute);
+        if (selected.options.some(option=>option.element.closest('[role=tablist],[role=radiogroup],[role=group]')!==group))
+          fail("MODE_OPTIONS_UNVERIFIED","Mode options belong to a nested group.");
+        return {...selected,kind:"group",root:group};
+      }
+      const trigger=triggers[0], id=normalized(trigger.getAttribute("aria-controls")||"");
+      const expanded=trigger.getAttribute("aria-expanded");
+      if (!id||/\s/.test(id)||!["true","false"].includes(expanded)||trigger.matches("a[href]"))
+        fail("MODE_PICKER_UNVERIFIED","The mode menu relationship is not explicit.");
+      return {kind:"menu",trigger,id,mode:exactMode(modeTriggerLabel.exec(explicitName(trigger))[1]),expanded:expanded==="true"};
+    }
+    function associatedModeMenu(picker) {
+      if (!picker.trigger.isConnected||normalized(picker.trigger.getAttribute("aria-controls")||"")!==picker.id)
+        fail("MODE_PICKER_CHANGED","The mode menu trigger changed.");
+      const owners=Array.from(doc.querySelectorAll("[id]")).filter(node=>node.id===picker.id);
+      if (owners.length>1) fail("MODE_PICKER_NOT_UNIQUE","The mode menu ID is ambiguous.");
+      if (!owners.length||!visible(owners[0])) return null;
+      const menu=owners[0];
+      if (menu.getAttribute("role")!=="menu"||matches(doc,'[role=menu]').length!==1||
+          picker.trigger.getAttribute("aria-expanded")!=="true")
+        fail("MODE_PICKER_UNVERIFIED","The open mode menu is not uniquely associated.");
+      const selected=modeOptions(menu,'[role=menuitemradio]',"aria-checked");
+      if (selected.mode!==picker.mode||selected.options.some(option=>option.element.closest('[role=menu]')!==menu))
+        fail("MODE_CURRENT_UNKNOWN","The mode menu conflicts with its trigger.");
+      return {menu,...selected};
+    }
+    function getMode() {
+      chatOnly();
+      const picker=modePicker();
+      if (picker.kind==="menu"&&picker.expanded&&!associatedModeMenu(picker))
+        fail("MODE_PICKER_UNVERIFIED","The expanded mode menu could not be verified.");
+      return {mode:picker.mode,verified:true};
+    }
+    async function setMode(request,message) {
+      chatOnly();
+      const picker=modePicker();
+      if (picker.kind==="menu"&&picker.expanded&&!associatedModeMenu(picker))
+        fail("MODE_PICKER_UNVERIFIED","The expanded mode menu could not be verified.");
+      if (picker.mode===request.mode) return {mode:picker.mode,changed:false,verified:true};
+      let options=picker.options;
+      if (picker.kind==="menu") {
+        if (!picker.expanded) {
+          if (matches(doc,'[role=menu],[role=dialog]').length)
+            fail("MODE_PICKER_UNVERIFIED","Close the unrelated menu or dialog before switching mode.");
+          clickElementAt(picker.trigger,message,false,()=>Boolean(associatedModeMenu(picker)));
+        }
+        options=(await waitFor(message,()=>associatedModeMenu(picker),"MODE_MENU_NOT_OPEN","The associated mode menu did not open.")).options;
+      }
+      const desired=options.find(option=>option.mode===request.mode);
+      clickElementAt(desired.element,message);
+      await waitFor(message,()=>{
+        const current=modePicker(true);
+        if (!current||current.mode!==request.mode) return false;
+        if (current.kind==="menu"&&current.expanded) return Boolean(associatedModeMenu(current));
+        return true;
+      },"MODE_NOT_APPLIED","The selected Chat/Work mode was not verified; inspect before retrying.");
+      return {mode:request.mode,previous:picker.mode,changed:true,verified:true};
+    }
+
+    // Only the background uses this pre/post capture guard; no pixels or
+    // field values are read by content code. A disabled or aria-hidden
+    // credential field may still be painted, so do not use interactability.
+    function screenshotContext() {
+      const risky=Array.from(doc.querySelectorAll('input,textarea,[contenteditable],iframe,frame,object,embed'))
+        .some(element=>{
+          const style=win.getComputedStyle(element);
+          return element.getClientRects().length&&style.display!=="none"&&
+            style.visibility!=="hidden"&&style.visibility!=="collapse"&&
+            (sensitiveField(element)||element.matches("iframe,frame,object,embed"));
+        });
+      if (risky) fail("SCREENSHOT_SENSITIVE_PAGE","Credential fields or embedded browsing contexts are rendered; no screenshot is allowed.");
+      const viewport={width:win.innerWidth,height:win.innerHeight};
+      if (!Number.isSafeInteger(viewport.width)||!Number.isSafeInteger(viewport.height)||
+          viewport.width<1||viewport.height<1||!Number.isFinite(win.scrollX)||!Number.isFinite(win.scrollY))
+        fail("SCREENSHOT_VIEWPORT_UNKNOWN","The visible viewport could not be measured.");
+      return {viewport,scrollX:win.scrollX,scrollY:win.scrollY};
+    }
+
     function key(request,message) {
       // The internal fixture is allowed only for synthetic key-event smoke
       // tests; ChatGPT is the only external origin already permitted by guard.
@@ -644,6 +771,9 @@
           case "tabs.click": result = click(request, message); break;
           case "tabs.type": result = await type(request, message); break;
           case "tabs.setEffort": result = await setEffort(request, message); break;
+          case "tabs.getMode": result = getMode(); break;
+          case "tabs.setMode": result = await setMode(request, message); break;
+          case "tabs.screenshot": result = screenshotContext(); break;
           case "tabs.approve": result = await approve(request, message); break;
           case "tabs.key": result = key(request, message); break;
           case "tabs.inspectAt": result = inspectAt(request); break;

@@ -678,3 +678,118 @@ test('generic five-tick duplicate associated sliders refuse drag',async()=>{
     assert.deepEqual(h.downs,[]);assert.deepEqual(h.releases,[]);
   }finally{h.close();}
 });
+
+function modeHarness({role='tablist',selected='Chat',update=true,extra='',url='https://chatgpt.com/'}={}) {
+  const attribute=role==='tablist'?'aria-selected':role==='radiogroup'?'aria-checked':'aria-pressed';
+  const optionRole=role==='tablist'?'tab':role==='radiogroup'?'radio':'button';
+  const h=harness('<header><div id="mode" role="'+role+'" aria-label="Conversation mode">'+
+    ['Chat','Work'].map(mode=>'<button type="button" role="'+optionRole+'" '+attribute+'="'+(mode===selected)+'">'+mode+'</button>').join('')+
+    '</div></header>'+extra,url);
+  const group=h.document.querySelector('#mode'),buttons=[...group.querySelectorAll('button')],place=layout(h),clicks=[];
+  buttons.forEach((button,index)=>{
+    place(button,10+index*100,10,90,30);
+    button.onclick=()=>{
+      clicks.push(button.textContent);
+      if(update) buttons.forEach(item=>item.setAttribute(attribute,String(item===button)));
+    };
+  });
+  return {...h,group,buttons,clicks};
+}
+
+test('mode control reads and verifies exact Chat/Work transitions without clicking on a no-op',async()=>{
+  for(const role of ['tablist','radiogroup','group']){
+    const h=modeHarness({role});
+    try{
+      assert.deepEqual((await h.command('tabs.getMode')).result,{mode:'Chat',verified:true});
+      assert.deepEqual((await h.command('tabs.setMode',{mode:'Chat'})).result,{mode:'Chat',changed:false,verified:true});
+      assert.deepEqual((await h.command('tabs.setMode',{mode:'Work'})).result,{mode:'Work',previous:'Chat',changed:true,verified:true});
+      assert.deepEqual((await h.command('tabs.getMode')).result,{mode:'Work',verified:true});
+      assert.deepEqual((await h.command('tabs.setMode',{mode:'Chat'})).result,{mode:'Chat',previous:'Work',changed:true,verified:true});
+      assert.deepEqual(h.clicks,['Work','Chat']);
+    }finally{h.close();}
+  }
+});
+
+test('mode command rejects ambiguous, unsupported and unrelated selectors without clicking',async()=>{
+  const h=modeHarness({extra:'<aside><div role="tablist" aria-label="Conversation mode"><button role="tab" aria-selected="true">Chat</button><button role="tab" aria-selected="false">Work</button></div></aside>'});
+  try{
+    assert.equal((await h.command('tabs.getMode')).result.mode,'Chat');
+    h.buttons[1].textContent='Work Pro';
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_OPTIONS_UNVERIFIED');
+    h.buttons[1].textContent='Work';
+    h.buttons[1].setAttribute('aria-selected','true');
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_CURRENT_UNKNOWN');
+    h.buttons[1].setAttribute('aria-selected','false');
+    h.document.body.append(h.group.cloneNode(true));
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_PICKER_NOT_UNIQUE');
+    assert.deepEqual(h.clicks,[]);
+  }finally{h.close();}
+});
+
+test('mode control does not guess from unlabelled Chat Work buttons or work on the fixture',async()=>{
+  const h=harness('<button>Chat</button><button>Work</button>');
+  try{assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_PICKER_NOT_UNIQUE');}finally{h.close();}
+  const f=modeHarness({url:'http://driver:8080/fixtures/session'});
+  try{assert.equal((await f.command('tabs.setMode',{mode:'Work'})).error.code,'URL_FORBIDDEN');assert.deepEqual(f.clicks,[]);}finally{f.close();}
+});
+
+test('mode activation is not success without selected-state readback',async()=>{
+  const h=modeHarness({update:false});
+  try{
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_NOT_APPLIED');
+    assert.deepEqual(h.clicks,['Work']);
+  }finally{h.close();}
+});
+
+function modeMenuHarness({foreign=false,conflict=false}={}) {
+  const h=harness('<header><button id="mode" aria-label="Mode: Chat" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false">Chat</button></header>');
+  const trigger=h.document.querySelector('#mode'),place=layout(h),clicks=[];
+  place(trigger,10,10,100,30);
+  trigger.onclick=()=>{
+    clicks.push('open');
+    trigger.setAttribute('aria-expanded','true');
+    const menu=h.document.createElement('div');menu.id=foreign?'other-menu':'mode-menu';menu.setAttribute('role','menu');
+    menu.innerHTML='<button role="menuitemradio" aria-checked="'+(!conflict)+'">Chat</button><button role="menuitemradio" aria-checked="'+conflict+'">Work</button>';
+    h.document.body.append(menu);
+    Array.from(menu.children).forEach((button,index)=>{
+      place(button,10,50+index*30,100,25);
+      button.onclick=()=>{
+        clicks.push(button.textContent);
+        trigger.setAttribute('aria-label','Mode: '+button.textContent);
+        trigger.textContent=button.textContent;
+        trigger.setAttribute('aria-expanded','false');
+        menu.remove();
+      };
+    });
+  };
+  return {...h,clicks};
+}
+
+test('mode menu is associated by exact ID and checked state before selection',async()=>{
+  const h=modeMenuHarness();
+  try{
+    assert.deepEqual((await h.command('tabs.getMode')).result,{mode:'Chat',verified:true});
+    assert.deepEqual((await h.command('tabs.setMode',{mode:'Work'})).result,{mode:'Work',previous:'Chat',changed:true,verified:true});
+    assert.deepEqual(h.clicks,['open','Work']);
+  }finally{h.close();}
+});
+
+test('mode menu refuses a conflicting current selection or unrelated popup',async()=>{
+  for(const [options,code] of [[{conflict:true},'MODE_CURRENT_UNKNOWN'],[{foreign:true},'MODE_MENU_NOT_OPEN']]){
+    const h=modeMenuHarness(options);
+    try{assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,code);assert.deepEqual(h.clicks,['open']);}
+    finally{h.close();}
+  }
+});
+
+test('screenshot document guard returns geometry only and rejects rendered sensitive or embedded content',async()=>{
+  const h=harness('<main>Private text never returned by screenshot preflight</main>');
+  try{
+    assert.deepEqual((await h.command('tabs.screenshot')).result,{viewport:{width:h.window.innerWidth,height:h.window.innerHeight},scrollX:0,scrollY:0});
+    for(const html of ['<input disabled type="password">','<input autocomplete="one-time-code">','<iframe aria-hidden="true"></iframe>','<object></object>']){
+      const wrapper=h.document.createElement('div');wrapper.innerHTML=html;h.document.body.append(wrapper);
+      assert.equal((await h.command('tabs.screenshot')).error.code,'SCREENSHOT_SENSITIVE_PAGE');
+      wrapper.remove();
+    }
+  }finally{h.close();}
+});
