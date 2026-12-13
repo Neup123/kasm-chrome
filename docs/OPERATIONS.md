@@ -95,14 +95,14 @@ new operation. No model or thinking-effort change is implied. Do not switch a
 running conversation or blindly retry a failed switch. Work availability is
 controlled by ChatGPT and account/workspace entitlement.
 
-For a real screenshot, the local operator must select the intended named
-allowed-origin tab and click the Firefox Kasm Agent toolbar action. This
-temporarily grants native activeTab access and enables one in-memory capture
-authorization for that exact active document (up to 15 minutes). A second
-click toggles it off. A tab switch, navigation, close, detach or native
-capture refusal revokes it; the agent cannot grant itself access. No all_urls
-permission is requested. Only enable screenshots if visible data may be shared
-with the authenticated controller.
+After approved installation, screenshots require no toolbar click, active-tab
+selection or time-limited grant. Firefox requires the broad `<all_urls>`
+install-time host permission for native explicit-tab capture. Use only in
+the dedicated managed browser with trusted authenticated controllers. The
+command still accepts only an exact named container and an allowed-origin,
+loaded, non-private tab; a loaded inactive tab is supported. It never
+activates a tab or starts background monitoring. Request images only when
+the visible content may be shared with the authenticated controller.
 
 Example command (substitute the actual container/tab ID):
 
@@ -115,8 +115,8 @@ data URL locally if a file is required; do not log it or store private images
 in GitHub. It captures only the visible page viewport, not browser chrome,
 other tabs or the desktop. Screenshots of rendered credential fields or
 embedded browsing contexts are refused. For SCREENSHOT_TOO_LARGE choose a
-smaller supported scale. For SCREENSHOT_NOT_AUTHORIZED or
-SCREENSHOT_CAPTURE_FAILED, recheck local authorization. For
+smaller supported scale. For SCREENSHOT_UNAVAILABLE or SCREENSHOT_CAPTURE_FAILED,
+check the installed Firefox API/permission and loaded tab. For
 SCREENSHOT_TARGET_CHANGED, inspect the target rather than repeating a stale
-capture. Do not enable screenshots on a login page. Native live acceptance is
-required separately from mocked routing and DOM tests.
+capture. Do not request screenshots of login pages. Native live acceptance
+is required separately from mocked routing and DOM tests.

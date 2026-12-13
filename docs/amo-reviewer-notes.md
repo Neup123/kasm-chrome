@@ -32,10 +32,14 @@ same-host container boundary meets its remote-transport policy.
 
 Page text, tab URLs, controller-requested input results, native visible-viewport
 JPEG screenshots, and ChatGPT conversation content may be sent to the private
-driver. Screenshot capture requires an explicit local toolbar click, temporary
-activeTab access and a scoped in-memory authorization (15 minutes or until tab
-switch/navigation/revocation). Only the named allowed-origin active tab may be
-captured; rendered credential fields and embedded browsing contexts are refused.
+driver. Native captureTab requires the broad install-time all_urls host
+permission; no local gesture is required once the administrator authorizes
+installation. Every screenshot is requested individually by the authenticated
+controller. Only the exact named allowed-origin loaded tab may be captured,
+including when inactive; no tab activation, monitoring, browser chrome or
+desktop capture. Rendered credential fields and embedded browsing contexts
+are refused. The tab, document, viewport and deadline are checked before
+and after capture.
 Image data is sent only in response to an authenticated screenshot request and
 is not logged or persisted by the driver. The manifest declares website
 content, website activity, browsing activity, and personal communications.
@@ -47,12 +51,14 @@ The add-on has no telemetry, analytics, advertising, or third-party data sink.
 |---|---|
 | `contextualIdentities` and `cookies` | Mozilla requires both to create/query named containers and use their `cookieStoreId`; the add-on does not enumerate login cookies |
 | `storage` | Read administrator-provided `storage.managed` connection settings |
-| `activeTab` | Temporary permission for native visible-tab capture after an explicit local toolbar click; no permanent all-sites access |
-| `https://chatgpt.com/*` | Read requested page text and perform fixed DOM operations in named containers |
-| `http://driver/*` | Exercise private placeholder pages used for container and DOM verification; runtime origin checks restrict the port to 8080 |
+| `<all_urls>` | Required by Firefox's native captureTab for unattended explicit-tab capture; broader browser access than runtime scope, which remains limited to ChatGPT and the private fixture origin |
 
-No `tabs` permission is requested. Matching host permissions supply URL/title
-metadata only for the allowed origins.
+No `tabs`, activeTab, debugger, native messaging or optional permission is
+requested. The broader host permission can expose metadata for other sites at
+the browser API level; the driver filters inventory and rejects operations
+outside the two exact allowed origins, and the content entrypoint refuses
+other origins. The packaged operation allowlist and document/container guards
+remain in force.
 
 ## Build and review
 

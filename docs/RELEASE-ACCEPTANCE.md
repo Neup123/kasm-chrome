@@ -62,12 +62,15 @@ the account lacks Work or the DOM contract is different, record the exact
 blocker rather than guessing. Do not submit a task or select Pro. Retain the
 existing effort and approval criteria unchanged.
 
-For screenshots, the local operator clicks the toolbar action on the
-authorized named tab. Verify native JPEG response, decoded nonempty
-recognizable pixels corresponding to the intended viewport, and compare
-against an independent visual check. Exercise wrong-container, revoked
-grant, same-URL reload, tab switch and oversized reply rejection. Do not
-store private page pixels or credentials in Git; use a sanitized synthetic
-fixture for durable image evidence. No local gesture or real Firefox capture
-has been performed by the mocked candidate tests; AMO and live driver gates
-remain separate.
+For screenshots, after approved installation of the required all_urls
+permission, issue the explicit-tab command with no local user gesture.
+Verify a native JPEG response and decoded nonempty recognizable pixels
+corresponding to the intended viewport, including an inactive loaded tab.
+Compare against an independent visual check and verify activation is unchanged.
+Repeat after restart without a new grant. Exercise wrong-container,
+outside-origin, same-URL reload during capture, target removal and oversized
+reply rejection. Other-tab switching must not retarget explicit capture.
+Do not store private page pixels or credentials in Git; use a sanitized
+synthetic fixture for durable image evidence. The existing disposable ESR
+smoke exercises synthetic native captures; it is not signed deployment or
+authenticated ChatGPT acceptance. AMO and live driver gates remain separate.

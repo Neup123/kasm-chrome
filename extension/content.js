@@ -803,6 +803,8 @@
     module.exports = { createContentExecutor };
     return;
   }
+  // Broad native screenshot permission does not broaden this content entrypoint.
+  if (!globalThis.KasmProtocol?.isAllowedUrl(window.location.href)) return null;
   if (globalThis.__KASM_AGENT_DOCUMENT__) return {
     documentToken: globalThis.__KASM_AGENT_DOCUMENT__.binding.documentToken,
     url: window.location.href

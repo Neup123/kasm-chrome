@@ -16,7 +16,7 @@ const properties = {
   probe:{type:'string',enum:PROBES,description:'Packaged diagnostics only. No arbitrary JavaScript evaluation.'},
   effort:{type:'string',enum:EFFORTS},
   mode:{type:'string',enum:MODES,description:'Explicit Chat or Work mode; no model or effort selection.'},
-  scale:{type:'number',enum:SCREENSHOT_SCALES,default:1,description:'Native viewport JPEG scale; requires local active-tab screenshot authorization.'},
+  scale:{type:'number',enum:SCREENSHOT_SCALES,default:1,description:'Native viewport JPEG scale for the explicit named tab; no user gesture or tab activation.'},
   service:{type:'string',pattern:SERVICE_PATTERN,description:'Exact service name; omit for read-only approval inspection.'},
   key:{type:'string',maxLength:64,pattern:KEY_PATTERN,description:'Named key or modified letter/digit; synthetic DOM events only.'},
   x:{type:'number',minimum:0,maximum:32767,description:'Viewport CSS-pixel x coordinate.'},

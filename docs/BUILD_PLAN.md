@@ -94,12 +94,13 @@ Traefik/Authelia settings, live volume persistence or rollback.
 The requested new mode is an external UI state, not a persisted driver state:
 the shared protocol allows only Chat and Work; the packaged setMode transition
 writer clicks once and confirms selected-state readback, while getMode reads
-without mutation. Unknown/ambiguous markup cannot transition. The screenshot
-grant machine and single writer are documented in the extension guide.
-Reuse native Firefox activeTab plus captureVisibleTab and existing
-authenticated named-container/document routing; no all_urls, arbitrary code,
-desktop/framebuffer access, automatic tab activation or screenshot persistence.
-The local user gesture is a deliberate boundary. Update API schema, operator
-guide, AMO disclosure and acceptance checklist in the same change.
-Real ChatGPT and native image acceptance require the separately authorized
-isolated signed environment.
+without mutation. Unknown/ambiguous markup cannot transition. Screenshots
+use native Firefox captureTab with the required install-time all_urls host
+permission and existing authenticated named-container/document routing. Remove
+the temporary grant state machine. A command-local one-way invalidation flag
+guards target navigation/removal/detach and is disposed in finally. No arbitrary
+code, additional privileges, desktop/framebuffer access, automatic activation
+or screenshot persistence. The broad browser permission is disclosed; command
+scope remains restricted. The API schema, operator guide, AMO disclosure and
+acceptance checklist are updated together. Real ChatGPT and signed native
+image acceptance require the separately authorized isolated environment.

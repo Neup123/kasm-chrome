@@ -71,6 +71,31 @@ async function main(){
     assert.match(await read(container,tabId,'Local storage: '+slot),new RegExp('Cookie session: '+slot));
   }
   console.log('PASS: independent cookies and localStorage');
+  // Capture exact explicit tabs without a local gesture, including whichever
+  // is inactive. Compare actual synthetic fixture JPEGs, not mock data URLs.
+  async function activeInventory(){
+    return (await Promise.all([command('tabs.list',{container:a.name}),command('tabs.list',{container:b.name})]))
+      .flat().filter(tab=>tab.active).map(tab=>tab.tabId).sort((x,y)=>x-y);
+  }
+  const activeBefore=await activeInventory();
+  const shots=[];
+  for(const [container,tabId] of [[a.name,ta.tabId],[b.name,tb.tabId]]){
+    const shot=await command('tabs.screenshot',{container,tabId,scale:0.5});
+    assert.equal(shot.mimeType,'image/jpeg');
+    assert.equal(shot.scale,0.5);
+    assert.ok(shot.viewport.width>0&&shot.viewport.height>0);
+    assert.match(shot.dataUrl,/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/);
+    const bytes=Buffer.from(shot.dataUrl.split(',')[1],'base64');
+    assert.ok(bytes.length>100,'Native JPEG must contain image data');
+    assert.deepEqual([...bytes.subarray(0,2)],[0xff,0xd8]);
+    assert.deepEqual([...bytes.subarray(-2)],[0xff,0xd9]);
+    shots.push(bytes);
+  }
+  assert.notDeepEqual(shots[0],shots[1],'Distinct synthetic fixture content must produce distinct JPEGs');
+  assert.deepEqual(await activeInventory(),activeBefore,'Screenshot must not activate a tab');
+  const denied=await request('/commands',{cmd:'tabs.screenshot',container:b.name,tabId:ta.tabId});
+  assert.equal(denied.body.error?.code,'CONTAINER_MISMATCH');
+  console.log('PASS: unattended native JPEG capture on both named fixture tabs, distinct pixels encoded, unchanged activation and wrong-container rejection');
   await command('tabs.type',{container:a.name,tabId:ta.tabId,selector:'#composer',text:'ESR synthetic test',clear:true});
   await command('tabs.click',{container:a.name,tabId:ta.tabId,selector:'#send'});
   await read(a.name,ta.tabId,'Sent placeholder: ESR synthetic test');

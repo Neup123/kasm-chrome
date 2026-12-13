@@ -635,7 +635,7 @@
                   1
                 ],
                 "default": 1,
-                "description": "Native viewport JPEG scale; requires local active-tab screenshot authorization."
+                "description": "Native viewport JPEG scale for the explicit named tab; no user gesture or tab activation."
               }
             },
             "required": [

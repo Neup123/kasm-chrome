@@ -3,7 +3,7 @@ on:
   push:
     branches: ['test/firefox-esr-private']
   pull_request:
-    branches: [main]
+    branches: [main, 'test/release-0.1.2-coolify-acceptance']
     paths: ['extension/**', 'driver/**', 'scripts/esr-smoke.js', 'scripts/run-esr-smoke.sh', '.github/workflows/esr-smoke.yml']
   workflow_dispatch:
 permissions:

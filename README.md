@@ -98,7 +98,7 @@ container IDs when issuing subsequent commands.
 | `tabs.setEffort` | `container`, `tabId`, `effort` | None | Verified composer effort label |
 | `tabs.getMode` | `container`, `tabId` | None | Verified Chat/Work selection |
 | `tabs.setMode` | `container`, `tabId`, `mode` | None | Explicit Chat or Work with readback |
-| `tabs.screenshot` | `container`, `tabId` | `scale` | Bounded native JPEG of the locally authorized active tab |
+| `tabs.screenshot` | `container`, `tabId` | `scale` | Bounded native JPEG of the exact named tab, without local interaction |
 | `tabs.approve` | `container`, `tabId` | `service` | Inspect prompt or explicitly grant full-conversation authority |
 | `tabs.key` | `container`, `tabId`, `key` | None | Synthetic DOM keydown/keyup |
 
@@ -112,11 +112,13 @@ checked immediately before the action. DOM commands additionally bind to a
 specific document token and URL, preventing a navigation from retargeting an
 in-flight action. Default-store tabs and unrelated origins are excluded.
 
-Host permissions are exactly `https://chatgpt.com/*` and `http://driver/*`.
-Runtime validation restricts the latter to `http://driver:8080`. No broad
-`<all_urls>` or browser-wide tab-reading permission is requested. Screenshot
-capture uses Firefox's temporary user-gesture `activeTab` permission; see the
-[operator guide](docs/OPERATIONS.md#mode-and-screenshots).
+Firefox requires the install-time `<all_urls>` host permission for unattended
+native `tabs.captureTab` capture. This is broader browser privilege than the
+two permitted command origins. The runtime allowlist remains exactly
+`https://chatgpt.com` and `http://driver:8080`; arbitrary sites, private/default
+stores, arbitrary code and browser chrome are outside command scope. No
+additional `tabs`, debugger, native messaging, activeTab or optional permission
+is requested. See the [operator guide](docs/OPERATIONS.md#mode-and-screenshots).
 
 ### The `tabs.eval` signing limitation
 

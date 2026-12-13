@@ -2,7 +2,6 @@
 
 (() => {
   const router = KasmAgentCore.createRouter(browser, KasmProtocol);
-  browser.browserAction.onClicked.addListener(tab => { router.authorizeScreenshot(tab); });
   const connection = KasmAgentTransport.createConnection({
     browser,
     protocol: KasmProtocol,

@@ -6,10 +6,12 @@
 page. It uses one Firefox instance and named contextual identities. It does not
 create profiles, invoke a debugging protocol, or automate login.
 
-The only host permissions are `https://chatgpt.com/*` and `http://driver/*`.
-Firefox host match patterns do not constrain ports, so runtime checks restrict
-the second origin to `http://driver:8080`. Container names are exact and
-case-sensitive. A duplicate name is an error, never an arbitrary choice.
+Firefox requires `<all_urls>` for explicit-tab native unattended capture.
+This install-time privilege is broader than command scope: all tab operations
+remain restricted by the runtime allowlist to `https://chatgpt.com` and
+`http://driver:8080`. Container names are exact and case-sensitive. A duplicate
+name is an error, never an arbitrary choice. The content entrypoint also
+checks the origin before registering a listener.
 
 The extension adapts FoxMCP's persistent WebSocket connection ownership,
 stale-socket guards, and packaged content-message dispatch. See
@@ -199,38 +201,47 @@ markup, conflicting labels, extra options, changed document or unverifiable
 readback fails closed. These contracts are tested with synthetic DOM; actual
 ChatGPT UI and account eligibility remain live acceptance gates.
 
-`tabs.screenshot` uses native Firefox captureVisibleTab (Firefox 126+ supports
-activeTab). The extension adds only the temporary API permission activeTab and
-a browser toolbar action; its permanent host allowlist is unchanged. The
-alternative captureTab requires all_urls and is intentionally not used.
-No driver command can create or extend the local capture grant.
+### Unattended native screenshot
 
-| Capture authorization | Event | Next authorization |
-|---|---|---|
-| None / expired | Eligible named active allowed-origin tab toolbar click | Exact tab, window, cookie store and URL; 15-minute in-memory grant |
-| Granted | Same toolbar click | None |
-| Granted | Other tab selected, navigation, removal, detach, replacement or expiration | None |
-| Granted | Native capture refusal | None |
-| Granted | Explicit guarded screenshot command | Unchanged; only requested image returned |
+`tabs.screenshot` uses Firefox's native `tabs.captureTab(tabId, options)`.
+Mozilla documents `<all_urls>` as mandatory for this API, whereas
+`captureVisibleTab` without it requires an explicit user gesture granting
+`activeTab` and only captures the active tab. The required host permission
+is thus the minimum supported native API permission for unattended, exact
+tab capture. It is intentionally the sole host pattern in the manifest;
+`activeTab` and the toolbar action are removed. A narrower origin-specific
+manifest cannot authorize this API. Enterprise installation must authorize
+the expanded permission; it is not silently acquired by a remote command.
+Install only in the dedicated managed browser. Firefox itself gives the
+extension broader host access, so application-level checks and code review
+are important; they are not a browser-enforced narrow host grant.
 
-The sole grant writer is the router's setScreenshotGrant function. The grant
-never persists or transfers across a restart. The exact active tab is checked
-before and after native capture; the same bound document must answer both
-pre/post context probes. A navigation or activation event invalidates the grant
-even if the tab switches back. A changed viewport, rendered credential field,
-embedded browsing context, expired command or lost connection discards the
-image. No activation of another tab occurs. Native screenshot is a visible
-viewport JPEG, not a desktop, browser chrome, full-page or hidden-tab image.
-Allowed scale values are 0.25, 0.5, 0.75 and 1 (default 1), with quality 70,
-a 16-megapixel upper bound, and the existing 512 KiB transport limit. Pixel
-data is returned only to the authenticated requesting controller; it is not
-persisted or logged by the driver. This is not a guarantee of content
-redaction: only authorize a tab whose visible content is appropriate to share.
-A returned viewport is in CSS pixels, not guaranteed to match JPEG pixels at
-every browser zoom. No remote login, permission escalation or arbitrary code.
+There is no persistent screenshot state, grant, timer or recurring capture.
+An authenticated, validated screenshot command alone starts a single capture.
+One command-local invalidation flag transitions from valid to invalidated
+when the target starts loading, changes URL, is discarded, removed or
+detached; the flag cannot reset within that command. Listeners are removed
+in finally on all outcomes. The exact cookie store, allowed origin, tab ID,
+loaded/non-private status and bound document token are verified before and
+after native capture. Same-URL reloads or document replacement cannot
+authorize an old document. Firefox's onReplaced is a no-op; the document
+token and tab checks, not that event, guard replacement. Other-tab activation
+does not invalidate an explicit-tab capture and capture never activates a
+tab. Changed viewport geometry, rendered credential fields, embedded browsing
+contexts, expired commands or a lost connection discard the image.
 
-References: [native captureVisibleTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab),
+Native screenshot captures the specified tab's viewport (including a loaded
+inactive tab), not browser chrome, the desktop or a full-page image. Allowed
+scales are 0.25, 0.5, 0.75 and 1 (default 1), with JPEG quality 70, a
+16-megapixel CSS viewport/scale bound and the existing 512 KiB transport limit.
+Pixel data is returned only to the authenticated requesting controller; it
+is not persisted or logged. These checks are not a comprehensive content
+redactor: request only appropriate visible content. The viewport is in CSS
+pixels, not guaranteed to match JPEG pixels at every browser zoom.
+
+References: [captureTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureTab),
+[captureVisibleTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab),
 [activeTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/activeTab_permission),
-[ImageDetails](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails),
-[captureTab permission limitation](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureTab).
-Native capture and live Chat/Work UI have not been accepted by synthetic tests.
+[ImageDetails](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails).
+Synthetic DOM and routing tests alone do not prove native Firefox capture,
+signed installation or live ChatGPT acceptance.

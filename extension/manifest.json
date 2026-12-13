@@ -7,9 +7,7 @@
     "contextualIdentities",
     "cookies",
     "storage",
-    "activeTab",
-    "https://chatgpt.com/*",
-    "http://driver/*"
+    "<all_urls>"
   ],
   "background": {
     "scripts": [
@@ -37,8 +35,5 @@
     "gecko_android": {
       "strict_min_version": "142.0"
     }
-  },
-  "browser_action": {
-    "default_title": "Kasm Agent: toggle screenshots for this active tab (15 minutes)"
   }
 }

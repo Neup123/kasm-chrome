@@ -26,39 +26,6 @@
   function createRouter(browser, protocol, { now = Date.now } = {}) {
     let queue = Promise.resolve();
     let queued = 0;
-    const SCREENSHOT_GRANT_MS = 15 * 60 * 1000;
-    let screenshotGrant = null;
-    function setScreenshotGrant(grant) { screenshotGrant = grant; }
-    const screenshotEvents = ['onActivated','onUpdated','onRemoved','onDetached'];
-    const screenshotSupported = typeof browser.tabs.captureVisibleTab === 'function' &&
-      screenshotEvents.every(name=>typeof browser.tabs[name]?.addListener === 'function');
-    if (screenshotSupported) {
-      browser.tabs.onActivated.addListener(info=>{
-        if (screenshotGrant&&(info.tabId!==screenshotGrant.tabId||info.windowId!==screenshotGrant.windowId)) setScreenshotGrant(null);
-      });
-      browser.tabs.onUpdated.addListener((tabId,changes)=>{
-        if (screenshotGrant?.tabId===tabId&&(changes.status==='loading'||changes.url!==undefined||changes.discarded===true)) setScreenshotGrant(null);
-      });
-      const revokeTab=tabId=>{if(screenshotGrant?.tabId===tabId) setScreenshotGrant(null);};
-      browser.tabs.onRemoved.addListener(revokeTab);
-      browser.tabs.onDetached.addListener(revokeTab);
-      browser.tabs.onReplaced?.addListener((added,removed)=>revokeTab(removed));
-    }
-
-    // Called only by the native Firefox toolbar action, never by the protocol.
-    // Native activeTab permission is granted by that same explicit user click.
-    function authorizeScreenshot(tab) {
-      const prior=screenshotGrant;
-      setScreenshotGrant(null);
-      if (!screenshotSupported||!tab||!tab.active||tab.incognito||tab.status!=='complete'||
-          !Number.isSafeInteger(tab.id)||tab.id<0||!Number.isSafeInteger(tab.windowId)||tab.windowId<0||
-          !/^firefox-container-[1-9]\d*$/.test(tab.cookieStoreId||'')||!protocol.isAllowedUrl(tab.url)||
-          (tab.pendingUrl&&tab.pendingUrl!==tab.url)) return false;
-      if (prior&&prior.tabId===tab.id&&prior.windowId===tab.windowId&&prior.url===tab.url&&now()<prior.expiresAt) return false;
-      setScreenshotGrant(Object.freeze({tabId:tab.id,windowId:tab.windowId,cookieStoreId:tab.cookieStoreId,url:tab.url,expiresAt:now()+SCREENSHOT_GRANT_MS}));
-      return true;
-    }
-
     function requireLive(request, isCurrent) {
       if (!isCurrent()) throw new AgentError("CONNECTION_CHANGED", "The originating driver connection is no longer active.");
       if (!Number.isFinite(request.deadline) || now() >= request.deadline) {
@@ -95,6 +62,9 @@
       if (tab.cookieStoreId !== identity.cookieStoreId) {
         throw new AgentError("CONTAINER_MISMATCH", "The tab does not belong to the requested named container.");
       }
+      if (tab.id !== request.tabId || tab.incognito === true) {
+        throw new AgentError("TAB_FORBIDDEN", "Only the exact non-private named tab is allowed.");
+      }
       allowedUrl(tab.url);
       // A pending navigation must never authorize an action in the old document.
       if (tab.pendingUrl && tab.pendingUrl !== tab.url) {
@@ -114,6 +84,8 @@
       const before = await targetTab(request, identity);
       requireLive(request, isCurrent);
       await browser.tabs.executeScript(before.id, { file: "/protocol.js", frameId: 0, runAt: "document_idle" });
+      const intermediate = await targetTab(request, identity);
+      if (intermediate.url !== before.url) throw new AgentError("TARGET_CHANGED", "The tab URL changed during injection.");
       requireLive(request, isCurrent);
       const injected = await browser.tabs.executeScript(before.id, { file: "/content.js", frameId: 0, runAt: "document_idle" });
       const binding = injected?.[0];
@@ -147,15 +119,33 @@
       return sendBoundDom(request,before,binding,isCurrent);
     }
 
-    function checkScreenshotGrant(tab,grant) {
-      if (!screenshotSupported) throw new AgentError("SCREENSHOT_UNAVAILABLE","This browser cannot provide guarded native capture.");
-      if (!grant||screenshotGrant!==grant||now()>=grant.expiresAt) {
-        if (screenshotGrant===grant) setScreenshotGrant(null);
-        throw new AgentError("SCREENSHOT_NOT_AUTHORIZED","Click the companion toolbar button in the intended active named tab first.");
-      }
-      if (tab.id!==grant.tabId||tab.windowId!==grant.windowId||tab.cookieStoreId!==grant.cookieStoreId||
-          tab.url!==grant.url||tab.active!==true||tab.status!=="complete"||tab.incognito===true)
-        throw new AgentError("SCREENSHOT_TARGET_CHANGED","The exact authorized active tab is no longer the capture target.");
+    function checkScreenshotTarget(tab, before) {
+      if (tab.id!==before.id||tab.cookieStoreId!==before.cookieStoreId||tab.url!==before.url||
+          tab.status!=="complete"||tab.discarded===true||tab.incognito===true)
+        throw new AgentError("SCREENSHOT_TARGET_CHANGED","The exact named tab is not a loaded capture target.");
+    }
+
+    // One command-scoped invalidation flag; no persistent capture grants.
+    // The target may be inactive. Activation of unrelated tabs cannot retarget
+    // captureTab, whereas navigation/removal/detach invalidates the image. A replacement is
+    // also caught by the document token; Firefox's onReplaced is a no-op.
+    function watchScreenshotTarget(tabId) {
+      const tabs=browser.tabs;
+      const listeners=[
+        [tabs.onUpdated,(id,change)=>{if(id===tabId&&(change.status==="loading"||change.url!==undefined||change.discarded===true)) invalidate();}],
+        [tabs.onRemoved,id=>{if(id===tabId) invalidate();}],
+        [tabs.onDetached,id=>{if(id===tabId) invalidate();}]
+      ];
+      let invalidated=false;
+      function invalidate(){invalidated=true;}
+      if (typeof tabs.captureTab!=="function"||listeners.some(([event])=>typeof event?.addListener!=="function"||typeof event?.removeListener!=="function"))
+        throw new AgentError("SCREENSHOT_UNAVAILABLE","This browser cannot provide guarded explicit-tab capture.");
+      const registered=[];
+      function close(){for(const [event,listener] of registered) event.removeListener(listener);}
+      try {
+        for(const [event,listener] of listeners){event.addListener(listener);registered.push([event,listener]);}
+      }catch(_){close();throw new AgentError("SCREENSHOT_UNAVAILABLE","Target invalidation could not be monitored.");}
+      return {check(){if(invalidated) throw new AgentError("SCREENSHOT_TARGET_CHANGED","The capture target changed during this command.");},close};
     }
 
     function validScreenshotContext(value) {
@@ -165,45 +155,49 @@
     }
 
     async function screenshot(request,identity,isCurrent) {
-      const grant=screenshotGrant;
-      checkScreenshotGrant(await targetTab(request,identity),grant);
+      const initial=await targetTab(request,identity);
+      checkScreenshotTarget(initial,initial);
       requireLive(request,isCurrent);
-      const {before,binding}=await bindDocument(request,identity,isCurrent);
-      checkScreenshotGrant(before,grant);
-      const context=await sendBoundDom(request,before,binding,isCurrent);
-      const scale=request.scale??1;
-      if (!validScreenshotContext(context))
-        throw new AgentError("SCREENSHOT_VIEWPORT_UNKNOWN","The document did not return valid viewport geometry.");
-      if (context.viewport.width*context.viewport.height*scale*scale>16000000)
-        throw new AgentError("SCREENSHOT_VIEWPORT_TOO_LARGE","Request a smaller supported scale.");
-      checkScreenshotGrant(await targetTab(request,identity),grant);
-      requireLive(request,isCurrent);
-      let dataUrl;
+      const watch=watchScreenshotTarget(initial.id);
       try {
-        // Do not select or activate any tab; native capture is of the
-        // already selected viewport, with real activeTab permission.
-        dataUrl=await browser.tabs.captureVisibleTab(grant.windowId,{format:"jpeg",quality:70,scale});
-      } catch (_) {
-        if (screenshotGrant===grant) setScreenshotGrant(null);
-        throw new AgentError("SCREENSHOT_CAPTURE_FAILED","Native capture failed; recheck the active tab and local authorization.");
-      }
-      requireLive(request,isCurrent);
-      checkScreenshotGrant(await targetTab(request,identity),grant);
-      // The same bound document must answer after capture, including after
-      // same-URL reloads. Any activation/navigation event revokes the grant.
-      const after=await sendBoundDom(request,before,binding,isCurrent);
-      if (!validScreenshotContext(after)||context.viewport.width!==after.viewport.width||
-          context.viewport.height!==after.viewport.height||context.scrollX!==after.scrollX||context.scrollY!==after.scrollY)
-        throw new AgentError("SCREENSHOT_TARGET_CHANGED","The viewport changed during capture; no image was returned.");
-      checkScreenshotGrant(await targetTab(request,identity),grant);
-      requireLive(request,isCurrent);
-      if (typeof dataUrl!=="string"||!dataUrl.startsWith("data:image/jpeg;base64,"))
-        throw new AgentError("SCREENSHOT_INVALID_IMAGE","Native capture did not return a JPEG data URL.");
-      if (dataUrl.length>protocol.LIMITS.maxMessageBytes-4096)
-        throw new AgentError("SCREENSHOT_TOO_LARGE","The image exceeds the reply limit; request a smaller supported scale.");
-      if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(dataUrl))
-        throw new AgentError("SCREENSHOT_INVALID_IMAGE","Native capture did not return a JPEG data URL.");
-      return {mimeType:"image/jpeg",dataUrl,viewport:context.viewport,scale};
+        const {before,binding}=await bindDocument(request,identity,isCurrent);
+        checkScreenshotTarget(before,initial);
+        watch.check();
+        const context=await sendBoundDom(request,before,binding,isCurrent);
+        const scale=request.scale??1;
+        if (!validScreenshotContext(context))
+          throw new AgentError("SCREENSHOT_VIEWPORT_UNKNOWN","The document did not return valid viewport geometry.");
+        if (context.viewport.width*context.viewport.height*scale*scale>16000000)
+          throw new AgentError("SCREENSHOT_VIEWPORT_TOO_LARGE","Request a smaller supported scale.");
+        checkScreenshotTarget(await targetTab(request,identity),initial);
+        watch.check();
+        requireLive(request,isCurrent);
+        let dataUrl;
+        try {
+          // Native API is bound to the explicit tab ID, never the active
+          // window or another tab. Firefox requires <all_urls> for this API.
+          dataUrl=await browser.tabs.captureTab(initial.id,{format:"jpeg",quality:70,scale});
+        } catch (_) {
+          throw new AgentError("SCREENSHOT_CAPTURE_FAILED","Native capture failed; verify the loaded tab and installed permission.");
+        }
+        requireLive(request,isCurrent);
+        watch.check();
+        checkScreenshotTarget(await targetTab(request,identity),initial);
+        const after=await sendBoundDom(request,before,binding,isCurrent);
+        if (!validScreenshotContext(after)||context.viewport.width!==after.viewport.width||
+            context.viewport.height!==after.viewport.height||context.scrollX!==after.scrollX||context.scrollY!==after.scrollY)
+          throw new AgentError("SCREENSHOT_TARGET_CHANGED","The viewport changed during capture; no image was returned.");
+        checkScreenshotTarget(await targetTab(request,identity),initial);
+        watch.check();
+        requireLive(request,isCurrent);
+        if (typeof dataUrl!=="string"||!dataUrl.startsWith("data:image/jpeg;base64,"))
+          throw new AgentError("SCREENSHOT_INVALID_IMAGE","Native capture did not return a JPEG data URL.");
+        if (dataUrl.length>protocol.LIMITS.maxMessageBytes-4096)
+          throw new AgentError("SCREENSHOT_TOO_LARGE","The image exceeds the reply limit; request a smaller supported scale.");
+        if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(dataUrl))
+          throw new AgentError("SCREENSHOT_INVALID_IMAGE","Native capture did not return a JPEG data URL.");
+        return {mimeType:"image/jpeg",dataUrl,viewport:context.viewport,scale};
+      } finally { watch.close(); }
     }
 
     async function execute(request, isCurrent) {
@@ -283,7 +277,7 @@
       return result;
     }
 
-    return Object.freeze({ dispatch, authorizeScreenshot });
+    return Object.freeze({ dispatch });
   }
 
   return Object.freeze({ createRouter, AgentError, safeError });

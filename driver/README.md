@@ -192,10 +192,11 @@ The shared protocol supports tabs.getMode and tabs.setMode (mode Chat or Work).
 Both are ChatGPT-only and use the existing document binding; setMode changes
 one verified option and requires UI readback. The command does not change
 effort or send a prompt. Native tabs.screenshot returns mimeType, JPEG dataUrl,
-CSS viewport and scale under the same authenticated API, only after local
-toolbar authorization for the exact active named tab. The extension enforces
-the scoped grant and size limits; the driver continues to enforce its existing
-message-size and replay bounds. Screenshot bytes are not audit-logged or
-persisted. See the [operator guide](../docs/OPERATIONS.md#mode-and-screenshots)
-for authorization and failure handling. Live acceptance is not established by
-mocked API/DOM tests.
+CSS viewport and scale under the same authenticated API for an exact loaded
+named tab, including inactive tabs, without a local gesture or activation.
+Firefox requires the broader install-time all_urls permission. The runtime
+origin/container/document guards and size bounds remain in force; the driver
+enforces existing message-size and replay bounds. Screenshot bytes are not
+audit-logged or persisted. See the [operator guide](../docs/OPERATIONS.md#mode-and-screenshots)
+for permission rationale and failure handling. Signed/live acceptance is
+not established by mocked API/DOM tests.
