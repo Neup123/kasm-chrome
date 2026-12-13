@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {spawnSync} = require('node:child_process');
+const {signingDiagnostic} = require('./signing-diagnostics');
 
 function stop(message) { console.error(message); process.exit(1); }
 const root = path.resolve(__dirname, '..');
@@ -25,13 +26,17 @@ for (const key of Object.keys(childEnv)) {
   if (key.startsWith('WEB_EXT_') && !['WEB_EXT_API_KEY','WEB_EXT_API_SECRET','WEB_EXT_VERBOSE','WEB_EXT_NO_INPUT','WEB_EXT_CONFIG_DISCOVERY'].includes(key)) delete childEnv[key];
 }
 console.log('Submitting the source to AMO for unlisted signing. Review may take longer than this process waits.');
+const started = performance.now();
 const signed = spawnSync(process.execPath, [command, 'sign', '--channel', 'unlisted',
   '--source-dir', 'extension', '--artifacts-dir', outputDir,
   '--amo-metadata', 'scripts/amo-metadata.json', '--approval-timeout', '900000',
   '--no-input', '--no-config-discovery'], {env:childEnv, encoding:'utf8', timeout:950000, maxBuffer:4*1024*1024});
 delete childEnv.WEB_EXT_API_KEY;
 delete childEnv.WEB_EXT_API_SECRET;
-if (signed.error || signed.status !== 0) stop('AMO signing did not complete. No deployment was performed. Check the AMO developer account for validation or pending review; captured remote output was not printed.');
+if (signed.error || signed.status !== 0) {
+  console.error(signingDiagnostic(signed, Math.round(performance.now()-started)));
+  stop('AMO signing did not complete. No deployment was performed. Check the AMO developer account for validation or pending review; captured remote output was not printed.');
+}
 const files = fs.readdirSync(outputDir).filter(name => name.endsWith('.xpi'));
 if (files.length !== 1) stop('Signing did not produce exactly one XPI; no artifact selected.');
 const source = path.join(outputDir, files[0]);
