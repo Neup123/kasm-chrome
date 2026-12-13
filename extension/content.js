@@ -613,7 +613,7 @@
     // text, recents filters, a model picker or conversation messages.
     const modeGroupLabel = /^(?:chatgpt |conversation )?mode$/i;
     const modeTriggerLabel = /^(?:chatgpt |conversation )?mode\s*:\s*(Chat|Work)$/i;
-    const modeExcluded = 'nav,aside,[role=navigation],[role=dialog],[role=log],[role=feed],[data-message-author-role]';
+    const modeExcluded = 'nav,aside,article,[role=article],[role=navigation],[role=dialog],[role=log],[role=feed],[data-message-author-role]';
     function explicitName(element) {
       const label=normalized(element.getAttribute("aria-label")||"");
       const refs=normalized(element.getAttribute("aria-labelledby")||"").split(" ").filter(Boolean);
@@ -632,8 +632,10 @@
       const options=matches(root,selector);
       if (options.length!==protocol.MODES.length) fail("MODE_OPTIONS_UNVERIFIED","Exactly two supported mode options must be visible.");
       const mapped=options.map(element=>{
-        const labels=[explicitName(element),normalized(textOf(element))].filter(Boolean).map(exactMode);
-        if (!labels.length||!labels.every(label=>label&&label===labels[0])||element.matches("a[href],input,textarea,select")||
+        const name=explicitName(element);
+        const hasName=element.hasAttribute("aria-label")||element.hasAttribute("aria-labelledby");
+        const labels=[name,normalized(textOf(element))].filter(Boolean).map(exactMode);
+        if ((hasName&&!name)||!labels.length||!labels.every(label=>label&&label===labels[0])||element.matches("a[href],input,textarea,select")||
             element.querySelector("a[href],input,textarea,select"))
           fail("MODE_OPTIONS_UNVERIFIED","Mode option labels or controls are not exact.");
         const selected=element.getAttribute(attribute);
@@ -666,7 +668,11 @@
       const expanded=trigger.getAttribute("aria-expanded");
       if (!id||/\s/.test(id)||!["true","false"].includes(expanded)||trigger.matches("a[href]"))
         fail("MODE_PICKER_UNVERIFIED","The mode menu relationship is not explicit.");
-      return {kind:"menu",trigger,id,mode:exactMode(modeTriggerLabel.exec(explicitName(trigger))[1]),expanded:expanded==="true"};
+      const mode=exactMode(modeTriggerLabel.exec(explicitName(trigger))[1]);
+      const text=normalized(textOf(trigger));
+      const textMode=exactMode(text)||exactMode(modeTriggerLabel.exec(text)?.[1]);
+      if (text&&textMode!==mode) fail("MODE_CURRENT_UNKNOWN","The visible mode trigger conflicts with its accessible label.");
+      return {kind:"menu",trigger,id,mode,expanded:expanded==="true"};
     }
     function associatedModeMenu(picker) {
       if (!picker.trigger.isConnected||normalized(picker.trigger.getAttribute("aria-controls")||"")!==picker.id)

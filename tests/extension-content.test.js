@@ -793,3 +793,20 @@ test('screenshot document guard returns geometry only and rejects rendered sensi
     }
   }finally{h.close();}
 });
+
+test('mode control rejects conflicting accessible labels and excludes message articles',async()=>{
+  const h=modeHarness({extra:'<article><div role="tablist" aria-label="Mode"><button role="tab" aria-selected="true">Chat</button><button role="tab" aria-selected="false">Work</button></div></article>'});
+  try{
+    assert.equal((await h.command('tabs.getMode')).result.mode,'Chat');
+    h.buttons[1].setAttribute('aria-label','Work');h.buttons[1].setAttribute('aria-labelledby','missing-id');
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_OPTIONS_UNVERIFIED');
+    assert.deepEqual(h.clicks,[]);
+  }finally{h.close();}
+  const m=modeMenuHarness();
+  try{
+    m.document.querySelector('#mode').textContent='Work';
+    assert.equal((await m.command('tabs.getMode')).error.code,'MODE_CURRENT_UNKNOWN');
+    assert.equal((await m.command('tabs.setMode',{mode:'Chat'})).error.code,'MODE_CURRENT_UNKNOWN');
+    assert.deepEqual(m.clicks,[]);
+  }finally{m.close();}
+});
