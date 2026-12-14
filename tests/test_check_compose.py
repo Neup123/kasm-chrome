@@ -265,5 +265,27 @@ class ContainerCompatibilityTests(ExistingProfileSelectionTests):
             self.assertEqual(list(p.glob(".kasm-containers-before-downgrade-*")), backups)
 
 
+
+class PlannedShutdownProcessTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("shutdown", ROOT / "firefox/orderly-shutdown.py")
+        self.hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.hook)
+
+    def test_native_helper_is_not_an_independent_browser(self):
+        # Main process, a helper without -contentproc, and an indirect child.
+        lineage = {100:1, 101:100, 102:101, 103:100}
+        browsers = {100:(True, True, False), 101:(False, False, False),
+                    102:(False, False, True), 103:(True, True, True)}
+        self.assertEqual(self.hook.select_parent(lineage, browsers), 100)
+
+    def test_independent_browser_or_second_exact_parent_refused(self):
+        lineage = {100:1, 101:100, 105:1}
+        for extra in ((False, False, False), (False, True, False), (True, True, False)):
+            with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+                self.hook.select_parent(lineage, {100:(True,True,False), 101:(False,False,True), 105:extra})
+        with self.assertRaises(RuntimeError):
+            self.hook.select_parent({100:1}, {100:(False,True,False)})
+
 if __name__ == "__main__":
     unittest.main()

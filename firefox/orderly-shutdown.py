@@ -24,24 +24,53 @@ def selected_profile():
                            os.environ.get('APP_ARGS', ''), os.environ.get('KASM_ALLOW_DOWNGRADE', '0'))
     return os.fsencode(args.split()[1])
 
-def parents():
+def process_snapshot():
+    """Only numeric process lineage and matching profile flags; no argv logging."""
     profile = selected_profile()
-    matches = []
+    lineage = {}
+    browsers = {}
     for p in Path('/proc').iterdir():
         if not p.name.isdigit():
             continue
         try:
+            pid = int(p.name)
+            fields = (p/'stat').read_text().rsplit(')', 1)[1].split()
+            lineage[pid] = int(fields[1])
             if p.stat().st_uid != os.getuid():
                 continue
-            exe = (p/'exe').resolve().name
+            exe = (p/'exe').resolve(strict=True).name
+            if exe not in ('firefox', 'firefox-bin', 'firefox-esr'):
+                continue
             args = (p/'cmdline').read_bytes().split(b'\0')
-            if exe in ('firefox', 'firefox-bin', 'firefox-esr') and b'-contentproc' not in args:
-                if b'-profile' not in args or args[args.index(b'-profile')+1:args.index(b'-profile')+2] != [profile]:
-                    raise RuntimeError('Unexpected Firefox parent outside configured profile; refusing')
-                matches.append(int(p.name))
-        except (OSError, ValueError):
+            explicit = b'-profile' in args
+            exact = explicit and args[args.index(b'-profile')+1:args.index(b'-profile')+2] == [profile]
+            browsers[pid] = (exact, explicit, b'-contentproc' in args)
+        except (OSError, ValueError, IndexError):
             pass
-    return matches
+    return lineage, browsers
+
+def select_parent(lineage, browsers):
+    matches = [pid for pid, (exact, _, child) in browsers.items() if exact and not child]
+    if len(matches) != 1:
+        raise RuntimeError('Expected exactly one Firefox parent with the configured profile')
+    parent = matches[0]
+    for pid in browsers:
+        if pid == parent:
+            continue
+        # Firefox also has native helpers without -contentproc. Do not equate
+        # executable name with browser parent; require actual ancestry.
+        current, visited = pid, set()
+        while current != parent and current not in visited and current in lineage:
+            visited.add(current)
+            current = lineage[current]
+        if current != parent:
+            raise RuntimeError('Unexpected independent Firefox process; refusing (pid=%d ppid=%d)' %
+                               (pid, lineage.get(pid, -1)))
+    return parent
+
+def parents():
+    lineage, browsers = process_snapshot()
+    return [select_parent(lineage, browsers)]
 
 def main():
     if os.getuid() != 1000:
@@ -89,7 +118,7 @@ def main():
     deadline=time.monotonic()+8
     while time.monotonic()<deadline:
         receipt=directory/'exit'
-        if receipt.is_file() and not parents() and not Path('/proc',str(pid)).exists():
+        if receipt.is_file() and not process_snapshot()[1] and not Path('/proc',str(pid)).exists():
             code=receipt.read_text().strip()
             if code != '0':
                 raise RuntimeError('Firefox foreground exit was not zero')
