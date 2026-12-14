@@ -263,9 +263,38 @@ verify_unsigned_install browser-restart | tee "$tmp/restarted-install"
 # Same profile path and API fixture identities after restart, not a new profile.
 diff <(grep '^PASS: ESR home profile path ' "$tmp/initial-install") <(grep '^PASS: ESR home profile path ' "$tmp/restarted-install")
 echo 'PASS: production home mount and exact profile path preserved after browser restart'
+# Explicit planned shutdown control. Inject only a synthetic hold for refusal.
+# Never send an actual close to a consent or modal dialog.
+docker exec --user 1000:1000 "$browser" sh -c 'd=$(cat /tmp/kasm-firefox-shutdown-current); test ! -e "$d/hold"; (set -C; echo synthetic > "$d/hold")'
+boot_before=$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "$browser")
+browser_id=$(docker inspect --format '{{.Id}}' "$browser")
+if bash scripts/planned-stop-esr.sh "$browser_id" > "$tmp/planned-refusal" 2>&1; then
+  echo 'Unexpected success with an existing shutdown hold'; exit 1
+fi
+cat "$tmp/planned-refusal"
+grep -q 'Existing shutdown hold' "$tmp/planned-refusal"
+grep -q 'PLANNED STOP REFUSED' "$tmp/planned-refusal"
+! grep -q '^PLANNED STOP REQUEST' "$tmp/planned-refusal"
+test "$boot_before" = "$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "$browser")"
+docker exec --user 1000:1000 "$browser" sh -c 'd=$(cat /tmp/kasm-firefox-shutdown-current); test "$(cat "$d/hold")" = synthetic; test ! -e "$d/exit"; rm "$d/hold"'
+echo 'PASS: duplicate planned shutdown refused; container boot unchanged'
+docker exec -i "$driver" node - "$version" --prepare-planned-shutdown < scripts/esr-smoke.js
+# No artificial sleep between marker write and normal window close.
+bash scripts/planned-stop-esr.sh "$browser_id" | tee "$tmp/planned-shutdown"
+grep -q '^SHUTDOWN VERIFIED {' "$tmp/planned-shutdown"
+grep -q '^PLANNED STOP VERIFIED ' "$tmp/planned-shutdown"
+test "$(docker inspect --format '{{.State.Running}}' "$browser_id")" = false
+docker rm "$browser"
+docker run -d --name "$browser" --network "$network" --shm-size=512m \
+  --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" \
+  --mount "type=volume,src=$volume,dst=/home/kasm-user" \
+  --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
+  "$prefix-firefox"
+docker exec -i "$driver" node - "$version" --after-restart --after-planned-shutdown "${shot_args[@]}" < scripts/esr-smoke.js
+verify_unsigned_install browser-restart
 if [ -n "${RUNNER_TEMP:-}" ]; then
   mkdir -p "$RUNNER_TEMP/kasm-esr-fixture-images"
   docker cp "$driver:/tmp/esr-smoke-fixture-images/." "$RUNNER_TEMP/kasm-esr-fixture-images/"
-  test "$(find "$RUNNER_TEMP/kasm-esr-fixture-images" -maxdepth 1 -name '*.jpg' | wc -l)" -eq 6
+  test "$(find "$RUNNER_TEMP/kasm-esr-fixture-images" -maxdepth 1 -name '*.jpg' | wc -l)" -eq 8
 fi
 echo 'PASS: Kasm ESR restart, bridge reconnect and isolated fixture persistence'

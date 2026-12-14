@@ -342,7 +342,7 @@ function serveFixture(req, res, url, hosts) {
   if (slot) headers['Set-Cookie'] = `kasm_probe=${slot}; Path=/fixtures; Max-Age=3600; HttpOnly; SameSite=Strict`;
   const body = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Container isolation fixture</title>
 <main><h1>Container isolation fixture</h1><p>This page uses placeholder data only.</p>
-<p id="cookie">Cookie session: ${slot || cookie}</p><p id="storage">Local storage: pending</p>
+<p id="cookie">Cookie session: ${slot || cookie}</p><p id="storage">Local storage: pending</p><p id="shutdown">Shutdown marker: pending</p>
 <label for="composer">Textarea composer</label><textarea id="composer"></textarea>
 <label for="rich-composer">Editable composer</label><div id="rich-composer" role="textbox" contenteditable="true" aria-label="Editable composer"></div>
 <button id="send" type="button">Send placeholder</button><output id="sent" aria-live="polite"></output>

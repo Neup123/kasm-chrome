@@ -42,6 +42,9 @@ COPY firefox/select-esr-profile.py /opt/kasm-driver/select-esr-profile.py
 COPY --from=verify /verify/policies-esr.json /etc/firefox/policies/policies.json
 COPY --from=verify /verify/companion.xpi /opt/kasm-driver/companion.xpi
 RUN chmod 0644 /etc/firefox/policies/policies.json /opt/kasm-driver/companion.xpi
+# Explicit local planned shutdown; no automatic stop hook or remote endpoint.
+COPY firefox/install-shutdown-hook.py firefox/orderly-shutdown.py /opt/kasm-driver/
+RUN python3 /opt/kasm-driver/install-shutdown-hook.py && command -v wmctrl && command -v xprop
 USER 1000
 # Native explicit existing profile selection is mandatory in production.
 # Only isolated test Compose explicitly selects /esr-profile via APP_ARGS.

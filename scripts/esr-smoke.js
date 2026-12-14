@@ -59,7 +59,7 @@ async function captureFixturePair(a,ta,b,tb,phase){
     assert.deepEqual([...bytes.subarray(-2)],[0xff,0xd9]);
     shots.push(bytes);
     if(process.argv.includes('--save-fixture-shots')){
-      assert.ok(['initial','driver-restart','browser-restart'].includes(phase));
+      assert.ok(['initial','driver-restart','browser-restart','planned-shutdown'].includes(phase));
       const dir='/tmp/esr-smoke-fixture-images';
       fs.mkdirSync(dir,{recursive:true});
       fs.writeFileSync(dir+'/'+phase+'-'+slot+'.jpg',bytes);
@@ -90,7 +90,7 @@ async function main(){
   console.log('PASS: API authentication');
   const identityPath='/tmp/esr-smoke-identities.json';
   let a,b;
-  if(process.argv.includes('--after-restart')){
+  if(process.argv.includes('--after-restart') || process.argv.includes('--prepare-planned-shutdown')){
     const expected=JSON.parse(fs.readFileSync(identityPath,'utf8'));
     const identities=await command('containers.list');
     a=identities.find(x=>x.name==='ESR test A');
@@ -103,6 +103,22 @@ async function main(){
     assert.match(await read(a.name,tabs.tabId,'Local storage: A'),/Cookie session: A/);
     assert.match(await read(b.name,tabsB.tabId,'Local storage: B'),/Cookie session: B/);
     console.log('PASS: persistent isolation after restart');
+    if(process.argv.includes('--prepare-planned-shutdown')){
+      await read(a.name,tabs.tabId,'Shutdown marker: unset');
+      await read(b.name,tabsB.tabId,'Shutdown marker: unset');
+      await command('tabs.type',{container:a.name,tabId:tabs.tabId,selector:'#composer',text:'ESR planned shutdown fixture',clear:true});
+      await command('tabs.click',{container:a.name,tabId:tabs.tabId,selector:'#send'});
+      await read(a.name,tabs.tabId,'Shutdown marker: set');
+      console.log('PASS: fresh isolated shutdown marker written at '+Date.now());
+      return;
+    }
+    if(process.argv.includes('--after-planned-shutdown')){
+      await read(a.name,tabs.tabId,'Shutdown marker: set');
+      await read(b.name,tabsB.tabId,'Shutdown marker: unset');
+      console.log('PASS: orderly shutdown preserved fresh storage marker without reseed');
+      await captureFixturePair(a,tabs,b,tabsB,'planned-shutdown');
+      return;
+    }
     const phase=process.argv.includes('--after-profile-copy')?'initial':process.argv.includes('--after-browser-restart')?'browser-restart':'driver-restart';
     if(process.argv.includes('--after-profile-copy')) console.log('PASS: copied pre-existing profile identities and data, no recreation or reseed');
     await captureFixturePair(a,tabs,b,tabsB,phase);
