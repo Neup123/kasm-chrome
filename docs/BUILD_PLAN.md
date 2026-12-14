@@ -133,3 +133,14 @@ state-machine changes. Disposable CI verifies native ESR install metadata,
 unsigned archive bytes, authenticated bridge and restart persistence; live
 Coolify upgrade and actual profile preservation require separate preflight
 and runtime evidence. See docs/ESR-EXPERIMENT.md.
+
+## Production ESR Compose parity
+
+Production migration uses `docker-compose.esr.yml`, identical to the existing
+production Compose except Firefox's build recipe. A structural and byte-level
+regression guard prevents drift. Remove the image-level isolated APP_ARGS
+value; only the isolated test Compose sets it explicitly. The existing native
+ESR smoke uses the production home mount and inherited startup on a disposable
+profile, checks the exact selected profile path, unsigned add-on and persistent
+fixture identities after restart. No new state machine. Live profile
+compatibility, routing, backup and migration are separate acceptance checks.

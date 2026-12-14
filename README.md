@@ -6,8 +6,9 @@ reviewed source unsigned; the separate standard Firefox Release build uses
 a signed package. Named Firefox containers keep sessions apart
 inside the existing browser and persistent home volume.
 
-**Private ESR deployment:** use [the ESR guide](docs/ESR-EXPERIMENT.md) and
-`docker-compose.esr-test.yml`. The browser image packages the extension from
+**Production ESR deployment:** use [the ESR guide](docs/ESR-EXPERIMENT.md) and
+`docker-compose.esr.yml`. It retains production topology and the existing
+external home volume. The isolated test stack uses `docker-compose.esr-test.yml`. The browser image packages the extension from
 source and installs it using the existing enterprise policy; no AMO signing
 step is required. Standard Firefox Release still requires a source-matching
 signed XPI. See [verification](docs/VERIFICATION.md) for earlier test history.

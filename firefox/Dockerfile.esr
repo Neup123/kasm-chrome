@@ -39,5 +39,5 @@ COPY --from=verify /verify/policies-esr.json /etc/firefox/policies/policies.json
 COPY --from=verify /verify/companion.xpi /opt/kasm-driver/companion.xpi
 RUN chmod 0644 /etc/firefox/policies/policies.json /opt/kasm-driver/companion.xpi
 USER 1000
-# Reuse the dedicated ESR profile volume on upgrades; never use a Release profile.
-ENV APP_ARGS="-profile /esr-profile"
+# Inherit the normal Kasm home/profile startup. The isolated test Compose
+# explicitly selects /esr-profile; production must not override APP_ARGS.

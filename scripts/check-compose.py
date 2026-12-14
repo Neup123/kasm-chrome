@@ -139,6 +139,30 @@ def validate(root: Path) -> None:
     require("/etc/firefox/policies/policies.json" in dockerfile, "Firefox policy install path missing")
 
 
+def validate_production_esr(root: Path) -> None:
+    """Enforce complete production topology parity, except browser recipe.
+
+    The image must not select an alternate profile by default. This is a
+    source check; it does not prove which existing profile ESR will open.
+    """
+    production = yaml.safe_load((root / "docker-compose.yml").read_text())
+    esr = yaml.safe_load((root / "docker-compose.esr.yml").read_text())
+    require(production["services"]["firefox"]["build"]["dockerfile"] == "firefox/Dockerfile",
+            "Standard Release recipe changed")
+    production["services"]["firefox"]["build"]["dockerfile"] = "firefox/Dockerfile.esr"
+    require(esr == production, "Production ESR Compose must differ only in Firefox Dockerfile")
+    recipe = (root / "firefox/Dockerfile.esr").read_text()
+    require(not re.search(r"(?im)^\s*ENV\s+APP_ARGS(?:\s|=)", recipe),
+            "ESR image must inherit normal Kasm profile selection")
+    require("RUN python3 verify-xpi.py companion.xpi --source extension" in recipe,
+            "ESR image must verify the source-built unsigned XPI")
+    require("--require-signature" not in recipe and "kasm-agent-signed.xpi" not in recipe,
+            "Production ESR image must not depend on signing")
+    isolated = yaml.safe_load((root / "docker-compose.esr-test.yml").read_text())
+    require(isolated["services"]["firefox"]["environment"].get("APP_ARGS") == "-profile /esr-profile",
+            "Only isolated ESR Compose selects the dedicated test profile")
+
+
 def validate_isolated(root: Path) -> None:
     """Check isolated source topology, not rendered or deployed resources."""
     compose = yaml.safe_load((root / "docker-compose.release-acceptance.yml").read_text())
@@ -244,6 +268,7 @@ def main() -> int:
     try:
         validate(args.root)
         validate_isolated(args.root)
+        validate_production_esr(args.root)
         if args.runtime:
             validate_runtime()
     except (CheckError, OSError, KeyError, ValueError, TypeError, yaml.YAMLError) as error:
@@ -253,7 +278,7 @@ def main() -> int:
         else:
             print(f"FAIL: Could not validate deployment source ({type(error).__name__})", file=sys.stderr)
         return 1
-    print("PASS: deployment source controls (production and isolated)" + (" and production runtime parameter shapes" if args.runtime else ""))
+    print("PASS: deployment source controls (production, production ESR parity and isolated)" + (" and production runtime parameter shapes" if args.runtime else ""))
     print("NOT COVERED: Docker execution, live proxy/volume identity, signature trust, Firefox first boot, ChatGPT or rollback")
     return 0
 

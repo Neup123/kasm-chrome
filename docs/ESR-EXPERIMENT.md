@@ -11,8 +11,8 @@ https://support.mozilla.org/en-US/kb/install-firefox-linux
 The image uses the existing Kasm base and startup loop, official Mozilla APT
 packages with checked repository key, the existing extension build and verifier,
 and derives its policy from the production policy. Only the experimental image
-turns off extension signature enforcement and blocks other extensions. It uses
-the dedicated ESR profile at /esr-profile, preserving that volume on upgrades. The private extension remains source-verified, not AMO-verified.
+turns off extension signature enforcement and blocks other extensions. The isolated Compose explicitly selects /esr-profile. Production ESR inherits
+normal Kasm startup and mounts the existing external home volume at /home/kasm-user. The private extension remains source-verified, not AMO-verified.
 The test uses a separate internal network, synthetic credentials and new volume;
 no host ports or production resources are used. No AMO keys are required.
 
@@ -23,10 +23,12 @@ existing authenticated HTTP and WebSocket driver, two isolated cookie/storage
 sessions, type/click/readback, wrong-context rejection, and restart persistence.
 
 Limitations: no real ChatGPT account, no KasmVNC GUI click inventory, no Coolify
-production routing or existing profile migration. An ESR downgrade of the
-release profile is not approved; test with a new profile only. Do not promote
-until the smoke run is green and separate Coolify/Authelia and backup checks
-are complete. The Kasm base is a rolling tag; capture the tested image digest
+production routing or existing profile migration. The production migration is approved; it requires a verified compatible
+existing profile, restorable backup and rollback preflight. Never bypass
+Firefox downgrade protection. Do not run Release and ESR concurrently against
+the same volume, driver alias, public routes or port. The disposable smoke
+uses a synthetic home mount and inherited profile startup; it does not prove
+that the existing production profile will be selected or compatible. The Kasm base is a rolling tag; capture the tested image digest
 before any promotion. State machine implementation is unchanged; the smoke
 test exercises the existing API and state transitions.
 
@@ -51,3 +53,17 @@ an upgrade of the running Coolify application. The ESR smoke additionally
 checks the installed add-on record, unsigned archive, exact installed XPI
 hash and active flags at first boot and after browser restart. It prints only
 synthetic profile metadata, not browsing data or secrets.
+
+## Production migration
+
+`docker-compose.esr.yml` is byte-identical to `docker-compose.yml` except
+for the Firefox Dockerfile path. The whole parsed configuration is checked
+for equality after that substitution. It uses the original external home
+volume, external network, routes, port, secrets and service names. The image
+no longer sets APP_ARGS, so the existing Kasm profile selection is inherited.
+Stop the old application before starting the replacement, verify that the
+exact previous profile and named container IDs are selected (do not create a
+replacement profile), and verify session and driver access. If Firefox chooses
+another profile or refuses a downgrade, stop and restore from the approved
+backup; do not force a downgrade. Keep the old image and profile backup until
+acceptance completes. The isolated ESR stack remains a separate test recipe.

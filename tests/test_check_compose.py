@@ -63,5 +63,55 @@ class IsolatedSourceTests(unittest.TestCase):
                 "COPY extension/manifest.json /extension-manifest.json", ""))
 
 
+class ProductionEsrSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.release = (ROOT / "docker-compose.yml").read_text()
+        self.esr = yaml.safe_load((ROOT / "docker-compose.esr.yml").read_text())
+        self.recipe = (ROOT / "firefox/Dockerfile.esr").read_text()
+        self.isolated = (ROOT / "docker-compose.esr-test.yml").read_text()
+
+    def check(self, mutate=None, recipe=None):
+        data = copy.deepcopy(self.esr)
+        if mutate:
+            mutate(data)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "firefox").mkdir()
+            (root / "docker-compose.yml").write_text(self.release)
+            (root / "docker-compose.esr.yml").write_text(yaml.safe_dump(data))
+            (root / "docker-compose.esr-test.yml").write_text(self.isolated)
+            (root / "firefox/Dockerfile.esr").write_text(self.recipe if recipe is None else recipe)
+            checker.validate_production_esr(root)
+
+    def test_exact_repository_source(self):
+        checker.validate_production_esr(ROOT)
+        self.check()
+        self.assertEqual((ROOT / "docker-compose.esr.yml").read_text(),
+                         self.release.replace("dockerfile: firefox/Dockerfile\n",
+                                              "dockerfile: firefox/Dockerfile.esr\n"))
+
+    def test_reject_production_parity_drift(self):
+        for name, mutate in {
+            "profile": lambda c: c["services"]["firefox"].update(volumes=["esr-profile:/esr-profile"]),
+            "fresh args": lambda c: c["services"]["firefox"]["environment"].update(APP_ARGS="-profile /esr-profile"),
+            "ports": lambda c: c["services"]["firefox"].pop("ports"),
+            "routes": lambda c: c["services"]["firefox"]["labels"].pop(),
+            "network": lambda c: c["networks"]["kasm-existing"].update(name="other"),
+            "volume": lambda c: c["volumes"]["kasm-profile"].update(name="other"),
+            "secrets": lambda c: c["secrets"].pop("driver_api_key"),
+            "driver": lambda c: c["services"]["driver"].update(image="other"),
+            "build": lambda c: c["services"]["firefox"]["build"].update(dockerfile="firefox/Dockerfile"),
+        }.items():
+            with self.subTest(name=name), self.assertRaises(checker.CheckError):
+                self.check(mutate)
+
+    def test_reject_image_profile_override_or_signing_requirement(self):
+        for suffix in ('ENV APP_ARGS="-profile /esr-profile"', "ENV APP_ARGS -profile /esr-profile",
+                       "RUN python3 verify-xpi.py companion.xpi --require-signature",
+                       "COPY artifacts/kasm-agent-signed.xpi /tmp/companion.xpi"):
+            with self.subTest(suffix=suffix), self.assertRaises(checker.CheckError):
+                self.check(recipe=self.recipe + "\n" + suffix + "\n")
+
+
 if __name__ == "__main__":
     unittest.main()

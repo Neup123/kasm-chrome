@@ -37,7 +37,12 @@ sudo chmod 0400 "$tmp/key" "$tmp/managed"
 chmod 0600 "$tmp/browser.env"
 docker network create --internal "$network"
 docker volume create "$volume"
+# Production ESR uses the existing home volume and inherited profile startup.
+profile_mount=/home/kasm-user
+profile_args=()
 if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
+  profile_mount=/esr-profile
+  profile_args=(--env "APP_ARGS=-profile /esr-profile")
   docker run --rm --network none --user root --entrypoint /bin/sh \
     --mount "type=volume,src=$volume,dst=/esr-profile" "$prefix-firefox" \
     -c 'chown 1000:1000 /esr-profile && chmod 0700 /esr-profile'
@@ -47,7 +52,7 @@ docker run -d --name "$driver" --network "$network" --network-alias driver \
   --mount "type=bind,src=$tmp/managed,dst=/run/secrets/driver_managed_storage,readonly" \
   "$prefix-driver"
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
-  --env-file "$tmp/browser.env" --env "APP_ARGS=-profile /esr-profile" --mount "type=volume,src=$volume,dst=/esr-profile" \
+  --env-file "$tmp/browser.env" "${profile_args[@]}" --mount "type=volume,src=$volume,dst=$profile_mount" \
   --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
   "$prefix-firefox"
 if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
@@ -83,8 +88,10 @@ docker image inspect "$prefix-firefox" --format 'TESTED_ESR_IMAGE_ID {{.Id}}'
 # the ready bridge. This reads the synthetic CI profile, never a live profile.
 verify_unsigned_install() {
   docker exec -i "$browser" python3 - "$version" "$1" <<'PY'
-import hashlib, json, pathlib, sys, time, zipfile
-profile = pathlib.Path('/esr-profile')
+import hashlib, json, os, pathlib, sys, time, zipfile
+home = pathlib.Path("/home/kasm-user")
+assert os.path.ismount(home), "Production home is not a mount"
+assert "-profile /esr-profile" not in os.environ.get("APP_ARGS", ""), "Fresh-profile override inherited"
 extension_id = 'kasm-agent@chabad.gr'
 built = pathlib.Path('/opt/kasm-driver/companion.xpi')
 policy = json.loads(pathlib.Path('/etc/firefox/policies/policies.json').read_text())['policies']
@@ -97,6 +104,12 @@ with zipfile.ZipFile(built) as archive:
 expected = hashlib.sha256(built.read_bytes()).hexdigest()
 for _ in range(45):
     try:
+        profiles = [record.parent for base in (home/'.mozilla/firefox', home/'.config/mozilla/firefox')
+                    if base.is_dir() for record in base.rglob('extensions.json')
+                    if (record.parent/'containers.json').is_file() and (record.parent/'cookies.sqlite').is_file()]
+        assert len(profiles) <= 1, 'Multiple populated profiles in synthetic home'
+        profile = next(iter(profiles))
+        assert profile.resolve().is_relative_to(home.resolve()), 'Profile escaped home volume'
         addons = json.loads((profile/'extensions.json').read_text())['addons']
         addon = next(a for a in addons if a['id'] == extension_id)
         installed = profile/'extensions'/(extension_id+'.xpi')
@@ -104,6 +117,7 @@ for _ in range(45):
                 and addon.get('appDisabled') is False and addon.get('userDisabled') is False
                 and isinstance(addon.get('signedState'), int) and addon['signedState'] < 2
                 and installed.is_file() and hashlib.sha256(installed.read_bytes()).hexdigest() == expected):
+            print('PASS: ESR home profile path', profile.relative_to(home))
             print('PASS: ESR active unsigned source extension', json.dumps({
                 'phase': sys.argv[2], 'id': extension_id, 'version': addon['version'],
                 'active': addon['active'], 'signedState': addon['signedState'],
@@ -122,36 +136,17 @@ PY
 shot_args=()
 if [ -n "${RUNNER_TEMP:-}" ]; then shot_args+=(--save-fixture-shots); fi
 docker exec -i "$driver" node - "$version" "${shot_args[@]}" < scripts/esr-smoke.js
-verify_unsigned_install initial
+verify_unsigned_install initial | tee "$tmp/initial-install"
 docker restart "$driver"
 docker exec -i "$driver" node - "$version" --after-restart "${shot_args[@]}" < scripts/esr-smoke.js
-# Profile layout differs across Firefox versions. Verify the actual running
-# process uses the intended mounted path, and print only synthetic-test
-# diagnostics. The independent API readback after container restart remains
-# the durability gate, not private SQLite schema/layout assumptions.
-docker exec -i "$browser" python3 - <<'PY'
-import pathlib, os, time
-root=pathlib.Path('/esr-profile')
-assert os.path.ismount(root), 'ESR profile is not a mount'
-# Wait for Firefox background writes; no production data in this profile.
-deadline=time.monotonic()+45
-while time.monotonic()<deadline:
-    if (root/'containers.json').is_file() and (root/'cookies.sqlite').is_file():
-        break
-    time.sleep(1)
-else:
-    print('Profile diagnostic: expected files missing from mounted path')
-    for base in [root, pathlib.Path('/home/kasm-user/.mozilla/firefox'), pathlib.Path('/home/kasm-user/.config/mozilla/firefox')]:
-        if base.exists():
-            print(str(base), sorted(str(p.relative_to(base)) for p in base.rglob('containers.json')))
-    raise SystemExit('Firefox did not write its profile into the intended volume')
-print('PASS: actual Firefox profile files exist in the isolated mounted volume')
-print('Profile diagnostic: local storage DB paths:', sorted(str(p.relative_to(root)) for p in root.rglob('data.sqlite')))
-time.sleep(15)
-PY
+# Allow Firefox to flush the fixture cookie and local storage to the home volume.
+sleep 15
 docker restart --time 30 "$browser"
 docker exec -i "$driver" node - "$version" --after-restart --after-browser-restart "${shot_args[@]}" < scripts/esr-smoke.js
-verify_unsigned_install browser-restart
+verify_unsigned_install browser-restart | tee "$tmp/restarted-install"
+# Same profile path and API fixture identities after restart, not a new profile.
+diff <(grep '^PASS: ESR home profile path ' "$tmp/initial-install") <(grep '^PASS: ESR home profile path ' "$tmp/restarted-install")
+echo 'PASS: production home mount and exact profile path preserved after browser restart'
 if [ -n "${RUNNER_TEMP:-}" ]; then
   mkdir -p "$RUNNER_TEMP/kasm-esr-fixture-images"
   docker cp "$driver:/tmp/esr-smoke-fixture-images/." "$RUNNER_TEMP/kasm-esr-fixture-images/"
