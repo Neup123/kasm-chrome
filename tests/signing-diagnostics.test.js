@@ -69,7 +69,7 @@ test('real signing wrapper reports a simulated CLI failure without leaking outpu
     assert.equal(r.status,1);
     assert.match(r.stderr,/AMO_SIGN_FAILURE code=HTTP_401 stage=UPLOAD http=401 child_exit=1 elapsed_ms=\d+/);
     assert.match(r.stderr,/captured remote output was not printed/);
-    assert.match(r.stdout,/normalized_outer_whitespace=true/);
+    assert.match(r.stdout,/AMO_CREDENTIAL_SHAPE issuer_prefix_class=AMO_USER issuer_raw_length=17 issuer_trimmed_length=15 issuer_outer_whitespace=true issuer_internal_whitespace=false issuer_format_valid=true secret_class=HEX secret_raw_length=66 secret_trimmed_length=64 secret_outer_whitespace=true secret_internal_whitespace=false secret_format_valid=true/);
     for(const value of [secret,fakeIssuer,fakeSecret,'example.invalid','WebExtError:']){
       assert.ok(!(r.stdout+r.stderr).includes(value));
     }

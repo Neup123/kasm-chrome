@@ -39,8 +39,7 @@ async function checkAuthentication(credentials,{fetchImpl=fetch}={}) {
 }
 async function main(){
   let credentials;
-  try{credentials=readCredentials();}catch(error){console.error(error.message);process.exitCode=1;return;}
-  if(credentials.trimmed)console.log('AMO_CREDENTIAL_INPUT normalized_outer_whitespace=true');
+  try{credentials=readCredentials(process.env,{report:console.log});}catch(error){console.error(error.message);process.exitCode=1;return;}
   const result=await checkAuthentication(credentials);
   (result.ok?console.log:console.error)(result.line);
   if(!result.ok)process.exitCode=1;

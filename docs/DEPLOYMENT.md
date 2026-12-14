@@ -329,6 +329,14 @@ No upload, signing, artifact publication or deployment runs in this mode.
 Use a new dispatch, not a rerun of an older commit. Normal signing retains
 `auth_only=false` (default). The wrapper trims outer paste whitespace,
 rejects malformed raw credential formats and preserves all internal bytes.
+Both entrypoints emit one AMO_CREDENTIAL_SHAPE line before validation, with
+fixed issuer prefix class (AMO_USER, JWT_LIKE, OTHER, EMPTY), secret class
+(HEX, OTHER, EMPTY), raw and trimmed character lengths, whitespace flags and
+format-valid flags. It is not a credential identifier or validity proof.
+No literal prefix, value, substring, hash or fingerprint is printed.
+UNKNOWN_ISSUER means AMO could not find an active key for the submitted issuer;
+its lookup precedes signature verification. Correct shape does not establish
+that the issuer is active, current or issued by the production AMO site.
 
 Only fixed diagnostics are emitted: UNKNOWN_ISSUER / INVALID_API_KEY suggest
 an inactive or wrong issuer; SIGNATURE_DECODE_FAILED can mean a mismatch or

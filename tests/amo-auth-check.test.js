@@ -62,3 +62,77 @@ test('read-only check reports rejection safely, bounds bodies and suppresses tra
   const r=await checkAuthentication(credentials,{fetchImpl:async()=>{throw Error(secret);}});
   assert.deepEqual(r,{ok:false,line:'AMO_AUTH_CHECK http=unknown result=LOCAL_OR_TRANSPORT_FAILURE'});
 });
+
+test('safe shape report uses only fixed categories, counts and flags, even for malformed inputs',()=>{
+  const reports=[];
+  const report=line=>reports.push(line);
+  const env={AMO_JWT_ISSUER:' '+issuer+'\r\n',AMO_JWT_SECRET:secret+'\n'};
+  assert.deepEqual(readCredentials(env,{report}),{...credentials,trimmed:true});
+  assert.equal(reports.pop(),'AMO_CREDENTIAL_SHAPE issuer_prefix_class=AMO_USER issuer_raw_length=18 issuer_trimmed_length=15 issuer_outer_whitespace=true issuer_internal_whitespace=false issuer_format_valid=true secret_class=HEX secret_raw_length=65 secret_trimmed_length=64 secret_outer_whitespace=true secret_internal_whitespace=false secret_format_valid=true');
+  const malformed=[
+    ['eyJ.synthetic.jwt',secret,'JWT_LIKE','HEX'],
+    ['not-an-issuer-private',secret,'OTHER','HEX'],
+    ['user:12 34:56','malformed-secret-private','AMO_USER','OTHER'],
+    ['',secret,'EMPTY','HEX'],
+    [issuer,'','AMO_USER','EMPTY']
+  ];
+  for(const [i,s,prefix,kind] of malformed){
+    assert.throws(()=>readCredentials({AMO_JWT_ISSUER:i,AMO_JWT_SECRET:s},{report}));
+    const line=reports.pop();
+    assert.match(line,new RegExp('issuer_prefix_class='+prefix+' '));
+    assert.match(line,new RegExp('secret_class='+kind+' '));
+    for(const value of [i,s,issuer,secret])if(value)assert.ok(!line.includes(value));
+    assert.match(line,/^AMO_CREDENTIAL_SHAPE issuer_prefix_class=(EMPTY|AMO_USER|JWT_LIKE|OTHER) issuer_raw_length=\d+ issuer_trimmed_length=\d+ issuer_outer_whitespace=(true|false) issuer_internal_whitespace=(true|false) issuer_format_valid=(true|false) secret_class=(EMPTY|HEX|OTHER) secret_raw_length=\d+ secret_trimmed_length=\d+ secret_outer_whitespace=(true|false) secret_internal_whitespace=(true|false) secret_format_valid=(true|false)$/);
+  }
+  assert.equal(reports.length,0);
+});
+
+test('both actual entrypoints emit safe shape before rejecting invalid inputs',()=>{
+  const {spawnSync}=require('node:child_process');
+  const path=require('node:path');
+  const root=path.resolve(__dirname,'..');
+  for(const script of ['sign-extension.js','amo-auth-check.js']){
+    const bad='not-an-issuer-private';
+    const result=spawnSync(process.execPath,[path.join(root,'scripts',script)],{
+      cwd:root,env:{...process.env,AMO_JWT_ISSUER:' '+bad+'\n',AMO_JWT_SECRET:secret},
+      encoding:'utf8',timeout:5000
+    });
+    assert.equal(result.status,1);
+    assert.match(result.stdout,/^AMO_CREDENTIAL_SHAPE issuer_prefix_class=OTHER /);
+    assert.match(result.stdout,/issuer_outer_whitespace=true issuer_internal_whitespace=false issuer_format_valid=false/);
+    assert.match(result.stderr,/AMO_CREDENTIAL_INPUT_INVALID field=issuer/);
+    for(const value of [bad,secret])assert.ok(!(result.stdout+result.stderr).includes(value));
+    assert.ok(!result.stdout.includes('Submitting the source'));
+    assert.ok(!result.stdout.includes('AMO_AUTH_CHECK'));
+  }
+});
+
+test('actual auth-only entrypoint trims both inputs and emits shape plus safe result without network',()=>{
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+  const {spawnSync}=require('node:child_process');
+  const root=path.resolve(__dirname,'..'),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'kasm-auth-shape-'));
+  try{
+    const preload=path.join(tmp,'mock-fetch.cjs');
+    fs.writeFileSync(preload,[
+      "const assert=require('node:assert/strict');",
+      "const crypto=require('node:crypto');",
+      "globalThis.fetch=async (url,options)=>{",
+      "  assert.equal(url,'https://addons.mozilla.org/api/v5/addons/upload/?page_size=1');",
+      "  assert.equal(options.method,'GET');",
+      "  const [h,p,s]=options.headers.Authorization.slice(4).split('.');",
+      "  assert.equal(JSON.parse(Buffer.from(p,'base64url')).iss,'user:123456:789');",
+      "  assert.equal(s,crypto.createHmac('sha256','aB'.repeat(32)).update(h+'.'+p).digest('base64url'));",
+      "  return new Response(JSON.stringify({detail:'Unknown JWT iss (issuer).',private:'aB'.repeat(32)}),{status:401});",
+      "};"
+    ].join('\n'));
+    const result=spawnSync(process.execPath,['--require',preload,path.join(root,'scripts/amo-auth-check.js')],{
+      cwd:root,env:{...process.env,AMO_JWT_ISSUER:' '+issuer+'\r\n',AMO_JWT_SECRET:secret+'\n'},
+      encoding:'utf8',timeout:10000
+    });
+    assert.equal(result.status,1);
+    assert.match(result.stdout,/^AMO_CREDENTIAL_SHAPE issuer_prefix_class=AMO_USER issuer_raw_length=18 issuer_trimmed_length=15 issuer_outer_whitespace=true/);
+    assert.match(result.stdout,/secret_class=HEX secret_raw_length=65 secret_trimmed_length=64 secret_outer_whitespace=true/);
+    assert.equal(result.stderr.trim(),'AMO_AUTH_CHECK http=401 result=REJECTED auth_reason=UNKNOWN_ISSUER');
+    for(const value of [issuer,secret])assert.ok(!(result.stdout+result.stderr).includes(value));
+  }finally{fs.rmSync(tmp,{recursive:true,force:true});}
+});

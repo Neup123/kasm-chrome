@@ -111,6 +111,10 @@ Retain the protected signing environment, pinned web-ext client and extension
 version. Add a read-only dispatch option that reuses its JWT signer; no signing
 or artifact side effects in auth-only mode. Input normalization/validation
 and an exact allowlisted remote-error classifier are shared with signing.
+Both paths emit one fixed shape-only diagnostic before validation: classes,
+raw/trimmed character counts, whitespace and format flags; no credential
+characters, literal prefixes, hashes or fingerprints. No new state or
+privilege is introduced.
 The dispatch input is immutable: auth_only=true selects GET only, false selects
 the existing signing path; both terminate on failure with no automatic retry.
 The GET validates authentication/read permission, not upload policy. Tests

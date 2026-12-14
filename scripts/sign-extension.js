@@ -13,9 +13,8 @@ function stop(message) { console.error(message); process.exit(1); }
 const root = path.resolve(__dirname, '..');
 process.chdir(root);
 let credentials;
-try { credentials=readCredentials(); } catch(error) { stop(error.message); }
-const {issuer,secret,trimmed}=credentials;
-if(trimmed) console.log('AMO_CREDENTIAL_INPUT normalized_outer_whitespace=true');
+try { credentials=readCredentials(process.env,{report:console.log}); } catch(error) { stop(error.message); }
+const {issuer,secret}=credentials;
 const outputDir = path.join(root, 'artifacts', 'amo');
 fs.mkdirSync(outputDir, {recursive:true});
 if (fs.readdirSync(outputDir).some(name => name.endsWith('.xpi'))) stop('Signing blocked: artifacts/amo already contains an XPI. Inspect it before another submission.');
