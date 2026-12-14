@@ -36,6 +36,41 @@ async function read(container,tabId,marker) {
     return r.text.includes(marker)&&r.text;
   },marker,30000);
 }
+// A fixture-only test harness, never a production screenshot storage path.
+async function captureFixturePair(a,ta,b,tb,phase){
+  const targets=[[a.name,ta.tabId,'A'],[b.name,tb.tabId,'B']];
+  async function inventory(){
+    return (await Promise.all([command('tabs.list',{container:a.name}),command('tabs.list',{container:b.name})]))
+      .flat().map(tab=>({tabId:tab.tabId,active:tab.active})).sort((x,y)=>x.tabId-y.tabId);
+  }
+  const before=await inventory();
+  const flags=targets.map(([,id])=>before.find(tab=>tab.tabId===id)?.active);
+  assert.deepEqual(flags,[false,true],'Explicit A inactive and B active fixture tabs required');
+  const shots=[];
+  for(const [container,tabId,slot] of targets){
+    const shot=await command('tabs.screenshot',{container,tabId,scale:0.5});
+    assert.equal(shot.mimeType,'image/jpeg');
+    assert.equal(shot.scale,0.5);
+    assert.ok(shot.viewport.width>0&&shot.viewport.height>0);
+    assert.match(shot.dataUrl,/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/);
+    const bytes=Buffer.from(shot.dataUrl.split(',')[1],'base64');
+    assert.ok(bytes.length>100,'Native JPEG must contain image data');
+    assert.deepEqual([...bytes.subarray(0,2)],[0xff,0xd8]);
+    assert.deepEqual([...bytes.subarray(-2)],[0xff,0xd9]);
+    shots.push(bytes);
+    if(process.argv.includes('--save-fixture-shots')){
+      assert.ok(['initial','driver-restart','browser-restart'].includes(phase));
+      const dir='/tmp/esr-smoke-fixture-images';
+      fs.mkdirSync(dir,{recursive:true});
+      fs.writeFileSync(dir+'/'+phase+'-'+slot+'.jpg',bytes);
+    }
+  }
+  assert.notDeepEqual(shots[0],shots[1],'Distinct synthetic fixture content must produce distinct JPEGs');
+  assert.deepEqual(await inventory(),before,'Screenshot must not activate a tab');
+  const denied=await request('/commands',{cmd:'tabs.screenshot',container:b.name,tabId:ta.tabId});
+  assert.equal(denied.body.error?.code,'CONTAINER_MISMATCH');
+  console.log('PASS: unattended native JPEG capture on both named fixture tabs, distinct pixels encoded, unchanged activation and wrong-container rejection; phase='+phase+' A_active=false B_active=true');
+}
 async function main(){
   await ready();
   console.log('PASS: '+(process.argv.includes('--signed-release')?'signed Release ':'unsigned ESR ')+process.argv[2]+' policy install and live bridge');
@@ -51,19 +86,21 @@ async function main(){
     assert.ok(a&&b,'Named containers must survive restart; do not recreate them');
     assert.deepEqual([a.cookieStoreId,b.cookieStoreId],expected,'Container identities must remain unchanged');
     console.log('PASS: same named container identities after restart');
-    const tabs=await command('tabs.create',{container:a.name,url:fixture});
-    const tabsB=await command('tabs.create',{container:b.name,url:fixture});
+    const tabs=await command('tabs.create',{container:a.name,url:fixture,active:false});
+    const tabsB=await command('tabs.create',{container:b.name,url:fixture,active:true});
     assert.match(await read(a.name,tabs.tabId,'Local storage: A'),/Cookie session: A/);
     assert.match(await read(b.name,tabsB.tabId,'Local storage: B'),/Cookie session: B/);
     console.log('PASS: persistent isolation after restart');
+    const phase=process.argv.includes('--after-browser-restart')?'browser-restart':'driver-restart';
+    await captureFixturePair(a,tabs,b,tabsB,phase);
     return;
   }
   a=await command('containers.ensure',{container:'ESR test A'});
   b=await command('containers.ensure',{container:'ESR test B'});
   assert.notEqual(a.cookieStoreId,b.cookieStoreId);
   fs.writeFileSync(identityPath,JSON.stringify([a.cookieStoreId,b.cookieStoreId]));
-  const ta=await command('tabs.create',{container:a.name,url:fixture+'?slot=A'});
-  const tb=await command('tabs.create',{container:b.name,url:fixture+'?slot=B'});
+  const ta=await command('tabs.create',{container:a.name,url:fixture+'?slot=A',active:false});
+  const tb=await command('tabs.create',{container:b.name,url:fixture+'?slot=B',active:true});
   await read(a.name,ta.tabId,'Local storage: A');
   await read(b.name,tb.tabId,'Local storage: B');
   for(const [container,tabId,slot] of [[a.name,ta.tabId,'A'],[b.name,tb.tabId,'B']]){
@@ -71,38 +108,14 @@ async function main(){
     assert.match(await read(container,tabId,'Local storage: '+slot),new RegExp('Cookie session: '+slot));
   }
   console.log('PASS: independent cookies and localStorage');
-  // Capture exact explicit tabs without a local gesture, including whichever
-  // is inactive. Compare actual synthetic fixture JPEGs, not mock data URLs.
-  async function activeInventory(){
-    return (await Promise.all([command('tabs.list',{container:a.name}),command('tabs.list',{container:b.name})]))
-      .flat().filter(tab=>tab.active).map(tab=>tab.tabId).sort((x,y)=>x-y);
-  }
-  const activeBefore=await activeInventory();
-  const shots=[];
-  for(const [container,tabId] of [[a.name,ta.tabId],[b.name,tb.tabId]]){
-    const shot=await command('tabs.screenshot',{container,tabId,scale:0.5});
-    assert.equal(shot.mimeType,'image/jpeg');
-    assert.equal(shot.scale,0.5);
-    assert.ok(shot.viewport.width>0&&shot.viewport.height>0);
-    assert.match(shot.dataUrl,/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/);
-    const bytes=Buffer.from(shot.dataUrl.split(',')[1],'base64');
-    assert.ok(bytes.length>100,'Native JPEG must contain image data');
-    assert.deepEqual([...bytes.subarray(0,2)],[0xff,0xd8]);
-    assert.deepEqual([...bytes.subarray(-2)],[0xff,0xd9]);
-    shots.push(bytes);
-  }
-  assert.notDeepEqual(shots[0],shots[1],'Distinct synthetic fixture content must produce distinct JPEGs');
-  assert.deepEqual(await activeInventory(),activeBefore,'Screenshot must not activate a tab');
-  const denied=await request('/commands',{cmd:'tabs.screenshot',container:b.name,tabId:ta.tabId});
-  assert.equal(denied.body.error?.code,'CONTAINER_MISMATCH');
-  console.log('PASS: unattended native JPEG capture on both named fixture tabs, distinct pixels encoded, unchanged activation and wrong-container rejection');
+  await captureFixturePair(a,ta,b,tb,'initial');
   await command('tabs.type',{container:a.name,tabId:ta.tabId,selector:'#composer',text:'ESR synthetic test',clear:true});
   await command('tabs.click',{container:a.name,tabId:ta.tabId,selector:'#send'});
   await read(a.name,ta.tabId,'Sent placeholder: ESR synthetic test');
   console.log('PASS: type click and readback');
   await command('tabs.key',{container:a.name,tabId:ta.tabId,key:'Escape'});
   await read(a.name,ta.tabId,'Key event: Escape');
-  for(const [cmd,fields] of [['tabs.approve',{service:'GitHub'}],['tabs.setEffort',{effort:'High'}]]) {
+  for(const [cmd,fields] of [['tabs.approve',{service:'GitHub'}],['tabs.setEffort',{effort:'High'}],['tabs.getMode',{}],['tabs.setMode',{mode:'Chat'}]]) {
     const r=await request('/commands',{cmd,container:a.name,tabId:ta.tabId,...fields});
     assert.equal(r.body.error?.code,'URL_FORBIDDEN');
   }

@@ -72,5 +72,10 @@ outside-origin, same-URL reload during capture, target removal and oversized
 reply rejection. Other-tab switching must not retarget explicit capture.
 Do not store private page pixels or credentials in Git; use a sanitized
 synthetic fixture for durable image evidence. The existing disposable ESR
-smoke exercises synthetic native captures; it is not signed deployment or
-authenticated ChatGPT acceptance. AMO and live driver gates remain separate.
+smoke asserts explicit inactive A and active B flags, checks actual native
+JPEGs and unchanged activation before and after each isolated driver/browser
+restart, and uploads only the six synthetic fixture images for independent
+visual inspection. The internal-only network and synthetic test profile are
+separate from any real ChatGPT account. No runtime image logging or storage
+is added. These checks are not signed deployment or authenticated ChatGPT
+acceptance. AMO and live driver gates remain separate.

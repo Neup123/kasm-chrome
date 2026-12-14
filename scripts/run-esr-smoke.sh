@@ -77,9 +77,12 @@ PY
   exit 0
 fi
 docker exec "$browser" firefox-esr --version
-docker exec -i "$driver" node - "$version" < scripts/esr-smoke.js
+# Only disposable synthetic fixture images may be exported by this harness.
+shot_args=()
+if [ -n "${RUNNER_TEMP:-}" ]; then shot_args+=(--save-fixture-shots); fi
+docker exec -i "$driver" node - "$version" "${shot_args[@]}" < scripts/esr-smoke.js
 docker restart "$driver"
-docker exec -i "$driver" node - "$version" --after-restart < scripts/esr-smoke.js
+docker exec -i "$driver" node - "$version" --after-restart "${shot_args[@]}" < scripts/esr-smoke.js
 # Profile layout differs across Firefox versions. Verify the actual running
 # process uses the intended mounted path, and print only synthetic-test
 # diagnostics. The independent API readback after container restart remains
@@ -105,5 +108,10 @@ print('Profile diagnostic: local storage DB paths:', sorted(str(p.relative_to(ro
 time.sleep(15)
 PY
 docker restart --time 30 "$browser"
-docker exec -i "$driver" node - "$version" --after-restart < scripts/esr-smoke.js
+docker exec -i "$driver" node - "$version" --after-restart --after-browser-restart "${shot_args[@]}" < scripts/esr-smoke.js
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  mkdir -p "$RUNNER_TEMP/kasm-esr-fixture-images"
+  docker cp "$driver:/tmp/esr-smoke-fixture-images/." "$RUNNER_TEMP/kasm-esr-fixture-images/"
+  test "$(find "$RUNNER_TEMP/kasm-esr-fixture-images" -maxdepth 1 -name '*.jpg' | wc -l)" -eq 6
+fi
 echo 'PASS: Kasm ESR restart, bridge reconnect and isolated fixture persistence'
