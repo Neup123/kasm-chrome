@@ -149,7 +149,7 @@ class ExistingProfileSelectionTests(unittest.TestCase):
     def test_explicit_profiles_and_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()
-            for relative in (".mozilla/firefox/test.default-release", ".config/mozilla/firefox/other.default-release"):
+            for relative in (".mozilla/firefox/kasm", ".config/mozilla/firefox/kasm"):
                 profile = home / relative
                 profile.mkdir(parents=True)
                 for marker in ("prefs.js", "containers.json", "cookies.sqlite", "compatibility.ini"):

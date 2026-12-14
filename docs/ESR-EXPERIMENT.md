@@ -90,3 +90,12 @@ copies its data into a Release-shaped path in another home volume, then opens
 that exact copy and verifies original IDs and markers without reseeding.
 This tests profile selection, not compatibility with a newer Release build.
 Read live Release version/path and confirm compatibility before cutover.
+
+Kasm upstream release/1.18.0 install_firefox.sh creates the profile named
+`kasm`, selects `.mozilla/firefox/kasm` before Firefox 147 and
+`.config/mozilla/firefox/kasm` from 147 onwards, and associates a dedicated
+installation hash in profiles.ini. See https://github.com/kasmtech/workspaces-images/blob/release/1.18.0/src/ubuntu/install/firefox/install_firefox.sh .
+The test uses the newer Kasm layout with a Release installation mapping;
+the exact live directory still comes from about:support, not the upstream
+recipe alone. Native process arguments and existing fixture data both prove
+selection in CI. The donor is compatible ESR data, not a Release downgrade.

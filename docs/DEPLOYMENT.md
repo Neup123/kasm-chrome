@@ -15,6 +15,8 @@ before starting its replacement, never share the live volume/port/routes.
 Verify actual profile selection before using it; never force a downgrade.
 Read the running Release browser's about:support Profile Directory before
 cutover. Supply its path relative to /home/kasm-user in KASM_FIREFOX_PROFILE.
+Kasm's normal seeded directory is .config/mozilla/firefox/kasm (147+) or
+.mozilla/firefox/kasm (older); confirm the actual value in about:support.
 Do not guess a leaf name from profiles.ini, use the new default ESR path,
 or modify registry/compatibility files. The startup guard refuses absent,
 invalid, incomplete or symlinked paths before launching ESR. See [ESR deployment](ESR-EXPERIMENT.md). The instructions

@@ -92,16 +92,16 @@ docker rm "$browser"
 # Copy only synthetic fixture data to a separate Release-shaped home volume.
 # No production volume, real account, downgrade bypass or profile registry edit
 # on the real host. A pre-existing ESR-compatible donor is used deliberately.
-profile_rel=.mozilla/firefox/ci-copy.default-release
+profile_rel=.config/mozilla/firefox/kasm
 docker run --rm --network none --user root --entrypoint /bin/sh \
   --mount "type=volume,src=$donor,dst=/donor,readonly" \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" "$prefix-firefox" \
   -c 'set -eu
-    p=/home/kasm-user/.mozilla/firefox/ci-copy.default-release
+    p=/home/kasm-user/.config/mozilla/firefox/kasm
     mkdir -p "$p"
     cp -a /donor/. "$p/"
-    printf "[Profile0]\nName=default-release\nIsRelative=1\nPath=ci-copy.default-release\nDefault=1\n" > /home/kasm-user/.mozilla/firefox/profiles.ini
-    chown -R 1000:1000 /home/kasm-user/.mozilla
+    printf "[Profile0]\nName=kasm\nIsRelative=1\nPath=kasm\nDefault=1\n\n[Install4F96D1932A9F858E]\nDefault=kasm\nLocked=1\n" > /home/kasm-user/.config/mozilla/firefox/profiles.ini
+    chown -R 1000:1000 /home/kasm-user/.config/mozilla
     test -s "$p/containers.json" && test -s "$p/cookies.sqlite" && test -s "$p/compatibility.ini"'
 # Negative check: missing path must fail before Firefox runs.
 if docker run --rm --network none --entrypoint python3 \
@@ -139,7 +139,18 @@ expected = hashlib.sha256(built.read_bytes()).hexdigest()
 for _ in range(45):
     try:
         profile = home / os.environ["KASM_FIREFOX_PROFILE"]
-        assert profile.relative_to(home).as_posix() == ".mozilla/firefox/ci-copy.default-release"
+        assert profile.relative_to(home).as_posix() == ".config/mozilla/firefox/kasm"
+        # Observe a real browser process using the explicit native argument.
+        def selected_by_process():
+            for process in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+                try:
+                    args = process.read_bytes().split(b"\0")
+                    if b"-profile" in args and args[args.index(b"-profile") + 1] == os.fsencode(profile):
+                        return True
+                except (OSError, IndexError):
+                    pass
+            return False
+        assert selected_by_process(), "No running browser process selected the copied path"
         assert profile.resolve().is_relative_to(home.resolve()), 'Profile escaped home volume'
         addons = json.loads((profile/'extensions.json').read_text())['addons']
         addon = next(a for a in addons if a['id'] == extension_id)

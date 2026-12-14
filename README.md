@@ -8,7 +8,8 @@ inside the existing browser and persistent home volume.
 
 **Production ESR deployment:** use [the ESR guide](docs/ESR-EXPERIMENT.md) and
 `docker-compose.esr.yml`. It retains production topology and the existing
-external home volume. The isolated test stack uses `docker-compose.esr-test.yml`. The browser image packages the extension from
+external home volume, and requires the actual existing profile path in
+`KASM_FIREFOX_PROFILE` (relative to /home/kasm-user). The isolated test stack uses `docker-compose.esr-test.yml`. The browser image packages the extension from
 source and installs it using the existing enterprise policy; no AMO signing
 step is required. Standard Firefox Release still requires a source-matching
 signed XPI. See [verification](docs/VERIFICATION.md) for earlier test history.
