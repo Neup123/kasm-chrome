@@ -73,20 +73,20 @@ class ClientTests(unittest.TestCase):
 
     def test_invalid_input_never_sent(self):
         for body in ([], {"cmd":"containers.list","id":123}):
-            code, out, err, calls = self.invoke(body,lambda *a: self.fail("unexpected request"))
+            code, out, err, calls = self.invoke(body,lambda *a, **kwargs: self.fail("unexpected request"))
             self.assertEqual((code,calls),(1,0))
             self.assertNotIn("outcome may be unknown",err)
 
     def test_wrong_id_and_invalid_response_fail_closed(self):
         for response in ({"id":"other","ok":True,"result":[]}, [], {"ok":True}):
-            code, out, err, calls = self.invoke({"cmd":"containers.list","id":"known-id"},lambda *a: Response(response))
+            code, out, err, calls = self.invoke({"cmd":"containers.list","id":"known-id"},lambda *a, **kwargs: Response(response))
             self.assertEqual((code,calls),(1,1))
             self.assertEqual(out,"")
             self.assertIn("outcome may be unknown",err)
 
     def test_duplicate_response_retains_structured_error(self):
         code, out, err, calls = self.invoke({"cmd":"containers.list","id":"known-id"},
-            lambda *a: Response({"id":"known-id","ok":False,"error":{"code":"DUPLICATE_ID"}},409))
+            lambda *a, **kwargs: Response({"id":"known-id","ok":False,"error":{"code":"DUPLICATE_ID"}},409))
         self.assertEqual((code,calls),(1,1))
         self.assertEqual(json.loads(out)["error"]["code"],"DUPLICATE_ID")
         self.assertIn("do not retry under a new ID",err)
@@ -102,7 +102,7 @@ class ClientTests(unittest.TestCase):
 
     def test_status_is_diagnostics_not_command_acceptance(self):
         reply={"ok":True,"result":{"ledger":{"state":"full","used":2,"capacity":2}}}
-        code, out, err, calls = self.invoke(None,lambda *a: Response(reply),operation="status")
+        code, out, err, calls = self.invoke(None,lambda *a, **kwargs: Response(reply),operation="status")
         self.assertEqual((code,calls),(0,1))
         self.assertEqual(json.loads(out),reply)
         self.assertEqual(err,"")
