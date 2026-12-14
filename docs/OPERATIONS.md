@@ -167,3 +167,5 @@ On first production deployment only, enable the ledger bootstrap opt-in for a
 confirmed new dedicated volume. After status confirms successful initialization,
 set the opt-in to zero for future deployments. Never enable it to repair missing
 or corrupt history. See [First-start ledger bootstrap](DEPLOYMENT.md#first-start-ledger-bootstrap).
+
+For controlled cutovers use the [read-only browser acceptance checker](DEPLOYMENT.md#read-only-browser-acceptance-checker). It consumes one ledger entry per successful phase, never mutates browser tabs, and requires quiesced clients.

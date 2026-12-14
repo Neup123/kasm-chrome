@@ -119,5 +119,70 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(err,"")
 
 
+    def test_acceptance_before_and_after_shared_transport(self):
+        probe = "12345678-1234-4234-8234-123456789abc"
+        seen = set()
+        calls = []
+        def respond(req, timeout):
+            if req.data is None:
+                calls.append("status")
+                return Response({"ok": True, "result": {"bridge": {"state":"ready","extensionVersion":"0.1.4"},
+                    "pendingCommands":0,"ledger":{"state":"available","used":len(seen),"capacity":100}}})
+            body = json.loads(req.data)
+            self.assertEqual(body["cmd"], "containers.list")
+            self.assertEqual(set(body), {"cmd", "id"})
+            calls.append(body["id"])
+            if body["id"] in seen:
+                reply = {"ok":False,"id":body["id"],"error":{"code":"DUPLICATE_ID"}}
+                raise urllib.error.HTTPError(req.full_url,409,"duplicate",{},io.BytesIO(json.dumps(reply).encode()))
+            seen.add(body["id"])
+            return Response({"ok":True,"id":body["id"],"result":[{"name":"private-fixture"}]})
+        for phase, used in (("before",0),("after",1)):
+            with patch.object(client.argparse.ArgumentParser, "parse_args",
+                              return_value=client.argparse.Namespace(operation="acceptance-"+phase,
+                              probe_id=probe,expected_version="0.1.4",expected_used=used)):
+                code,out,err,n = self.invoke(None,respond)
+            self.assertEqual(code,0)
+            self.assertEqual(n,3 if phase=="before" else 5)
+            self.assertEqual(json.loads(out)["used"],used+1)
+            self.assertNotIn("private-fixture",out+err)
+        self.assertEqual(calls[:6],["status",probe,"status","status",probe,"status"])
+        self.assertEqual(len(seen),2)
+
+    def test_acceptance_refuses_bad_baselines_without_dispatch(self):
+        probe = "12345678-1234-4234-8234-123456789abc"
+        for bridge, pending, ledger in (
+            ("disconnected",0,{"state":"available","used":0,"capacity":100}),
+            ("ready",1,{"state":"available","used":0,"capacity":100}),
+            ("ready",0,{"state":"unavailable","used":None,"capacity":100}),
+            ("ready",0,{"state":"available","used":True,"capacity":100}),
+            ("ready",0,{"state":"available","used":1,"capacity":100}),
+        ):
+            def request(operation, body=None):
+                self.assertEqual(operation,"status")
+                return 200,{"ok":True,"result":{"bridge":{"state":bridge,"extensionVersion":"0.1.4"},
+                    "pendingCommands":pending,"ledger":ledger}}
+            with self.assertRaises(ValueError):
+                client.acceptance_probe(request,"before",probe,"0.1.4",0)
+
+    def test_acceptance_stops_on_wrong_duplicate_or_counter(self):
+        probe = "12345678-1234-4234-8234-123456789abc"
+        ready = {"ok":True,"result":{"bridge":{"state":"ready","extensionVersion":"0.1.4"},
+            "pendingCommands":0,"ledger":{"state":"available","used":1,"capacity":100}}}
+        for reply in ((200,{"ok":True,"id":probe,"result":[]}),
+                      (409,{"ok":False,"id":"other","error":{"code":"DUPLICATE_ID"}}),
+                      (409,{"ok":False,"id":probe,"error":{"code":"OTHER"}})):
+            request = unittest.mock.Mock(side_effect=[(200,ready),reply])
+            with self.assertRaises(ValueError):
+                client.acceptance_probe(request,"after",probe,"0.1.4",1)
+            self.assertEqual(request.call_count,2)
+        changed = json.loads(json.dumps(ready))
+        changed["result"]["ledger"]["used"] = 2
+        request = unittest.mock.Mock(side_effect=[(200,ready),
+            (409,{"ok":False,"id":probe,"error":{"code":"DUPLICATE_ID"}}),(200,changed)])
+        with self.assertRaises(ValueError):
+            client.acceptance_probe(request,"after",probe,"0.1.4",1)
+        self.assertEqual(request.call_count,3)
+
 if __name__ == "__main__":
     unittest.main()

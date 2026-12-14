@@ -17,21 +17,141 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # Never forward the API key to a redirect target.
 
 
+class UnexpectedRedirect(ValueError):
+    pass
+
+
+def configuration():
+    base = os.environ['DRIVER_API_URL'].rstrip('/')
+    url = urlsplit(base)
+    if url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError('DRIVER_API_URL must be an HTTPS API base URL.')
+    if url.path != '/agent-driver/v1':
+        raise ValueError('DRIVER_API_URL must end with /agent-driver/v1.')
+    key = Path(os.environ['DRIVER_API_KEY_FILE']).read_text().strip()
+    if not key:
+        raise ValueError('API key file is empty.')
+    return base, key
+
+
+def exchange(base, key, operation, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    endpoint = {'command': '/commands', 'status': '/status', 'spec': '/openapi.json'}[operation]
+    request = urllib.request.Request(base + endpoint, data=data,
+        headers={'X-API-Key': key, 'Content-Type': 'application/json', 'Accept': 'application/json'})
+    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        response = opener.open(request, timeout=70)
+    except urllib.error.HTTPError as error:
+        if error.code in (301,302,303,307,308):
+            error.close()
+            raise UnexpectedRedirect('Unexpected redirect') from None
+        response = error
+    with response:
+        result = json.load(response)
+        status = response.status
+    if not isinstance(result, dict):
+        raise ValueError('API returned an invalid response.')
+    if operation == 'command':
+        if type(result.get('ok')) is not bool:
+            raise ValueError('API returned an invalid command response.')
+        if result['ok']:
+            if status != 200 or result.get('id') != body['id'] or 'result' not in result:
+                raise ValueError('API returned an uncorrelated command response.')
+        elif (result.get('id') not in (None, body['id']) or
+              not isinstance(result.get('error'), dict)):
+            raise ValueError('API returned an invalid error response.')
+    elif operation == 'status' and status == 200:
+        if result.get('ok') is not True or not isinstance(result.get('result'), dict):
+            raise ValueError('API returned invalid status diagnostics.')
+    return status, result
+
+
+def require_probe(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def acceptance_probe(request, phase, probe_id, version, expected_used):
+    # The only browser command this checker can send is containers.list.
+    # State sequence: ready -> known baseline -> probe accepted (before)
+    # or prior probe refused (after) -> verified count -> terminal pass.
+    # Any unexpected response terminates immediately; no automatic retries.
+    def count():
+        status, reply = request('status')
+        require_probe(status == 200 and reply.get('ok') is True, 'Status request failed')
+        result = reply.get('result')
+        require_probe(isinstance(result, dict), 'Invalid status result')
+        bridge, ledger = result.get('bridge'), result.get('ledger')
+        require_probe(isinstance(bridge, dict) and bridge.get('state') == 'ready'
+                      and bridge.get('extensionVersion') == version, 'Bridge not ready or version differs')
+        require_probe(type(result.get('pendingCommands')) is int
+                      and result['pendingCommands'] == 0, 'Pending commands or invalid count')
+        require_probe(isinstance(ledger, dict) and ledger.get('state') == 'available'
+                      and type(ledger.get('used')) is int and type(ledger.get('capacity')) is int
+                      and 0 <= ledger['used'] < ledger['capacity'], 'Ledger not available or invalid counters')
+        return ledger['used'], ledger['capacity']
+
+    def command(request_id, duplicate=False):
+        status, reply = request('command', {'cmd': 'containers.list', 'id': request_id})
+        require_probe(reply.get('id') == request_id, 'Probe response ID differs')
+        if duplicate:
+            error = reply.get('error')
+            require_probe(status == 409 and reply.get('ok') is False and isinstance(error, dict)
+                          and error.get('code') == 'DUPLICATE_ID', 'Expected exact duplicate rejection')
+        else:
+            require_probe(status == 200 and reply.get('ok') is True and isinstance(reply.get('result'), list),
+                          'Read probe did not succeed')
+
+    baseline, capacity = count()
+    require_probe(baseline == expected_used, 'Unexpected ledger baseline; keep clients quiesced')
+    if phase == 'before':
+        print('Probe ID: ' + probe_id, file=sys.stderr, flush=True)
+        command(probe_id)
+        require_probe(count() == (baseline + 1, capacity), 'Acceptance counter did not increase by one')
+    else:
+        require_probe(baseline > 0, 'No retained ledger history')
+        command(probe_id, duplicate=True)
+        require_probe(count() == (baseline, capacity), 'Duplicate consumed capacity')
+        fresh_id = str(uuid.uuid4())
+        print('Fresh probe ID: ' + fresh_id, file=sys.stderr, flush=True)
+        command(fresh_id)
+        require_probe(count() == (baseline + 1, capacity), 'Fresh acceptance counter did not increase by one')
+    return {'ok': True, 'phase': phase, 'probeId': probe_id,
+            'used': baseline + 1, 'capacity': capacity, 'extensionVersion': version}
+
+
+def run_acceptance(args):
+    try:
+        require_probe(args.probe_id is not None and str(uuid.UUID(args.probe_id)) == args.probe_id,
+                      'Supply a canonical UUID probe ID')
+        require_probe(args.expected_version is not None and args.expected_used is not None
+                      and args.expected_used >= 0, 'Specify expected version and ledger usage')
+        base, key = configuration()
+        result = acceptance_probe(lambda operation, body=None: exchange(base, key, operation, body),
+                                  args.operation.removeprefix('acceptance-'), args.probe_id,
+                                  args.expected_version, args.expected_used)
+        print(json.dumps(result, indent=2))
+        return 0
+    except (KeyError, OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
+        print('Acceptance failed. Keep clients quiesced; inspect ledger and probe ID before any new request. No raw response or secret was printed.', file=sys.stderr)
+        return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['status', 'command', 'spec'])
+    parser.add_argument('operation', choices=['status', 'command', 'spec', 'acceptance-before', 'acceptance-after'])
+    parser.add_argument('--probe-id')
+    parser.add_argument('--expected-version')
+    parser.add_argument('--expected-used', type=int)
     args = parser.parse_args()
+    if args.operation.startswith('acceptance-'):
+        return run_acceptance(args)
+    if any(value is not None for value in (args.probe_id, args.expected_version, args.expected_used)):
+        parser.error('Acceptance options require an acceptance operation')
     attempted = False
     try:
-        base = os.environ['DRIVER_API_URL'].rstrip('/')
-        url = urlsplit(base)
-        if url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment:
-            raise ValueError('DRIVER_API_URL must be an HTTPS API base URL.')
-        if url.path != '/agent-driver/v1':
-            raise ValueError('DRIVER_API_URL must end with /agent-driver/v1.')
-        key = Path(os.environ['DRIVER_API_KEY_FILE']).read_text().strip()
-        if not key:
-            raise ValueError('API key file is empty.')
+        base, key = configuration()
         if args.operation == 'command':
             body = json.load(sys.stdin)
             if not isinstance(body, dict):
@@ -41,42 +161,16 @@ def main():
                 print('Generated request ID: ' + body['id'], file=sys.stderr, flush=True)
             if not isinstance(body['id'], str) or not body['id']:
                 raise ValueError('Command ID must be a nonempty string.')
-            data = json.dumps(body).encode()
-            endpoint = '/commands'
         else:
-            data = None
-            endpoint = '/status' if args.operation == 'status' else '/openapi.json'
-        request = urllib.request.Request(base + endpoint, data=data,
-            headers={'X-API-Key': key, 'Content-Type': 'application/json', 'Accept': 'application/json'})
-        opener = urllib.request.build_opener(NoRedirect)
+            body = None
         attempted = True
         try:
-            response = opener.open(request, timeout=70)
-        except urllib.error.HTTPError as error:
-            if error.code in (301,302,303,307,308):
-                error.close()
-                print('API request refused: unexpected redirect; key was not forwarded.', file=sys.stderr)
-                if args.operation == 'command':
-                    print('Command outcome may be unknown. Inspect actual state; do not retry under a new ID.', file=sys.stderr)
-                return 1
-            response = error
-        with response:
-            result = json.load(response)
-            status = response.status
-        if not isinstance(result, dict):
-            raise ValueError('API returned an invalid response.')
-        if args.operation == 'command':
-            if type(result.get('ok')) is not bool:
-                raise ValueError('API returned an invalid command response.')
-            if result['ok']:
-                if status != 200 or result.get('id') != body['id'] or 'result' not in result:
-                    raise ValueError('API returned an uncorrelated command response.')
-            elif (result.get('id') not in (None, body['id']) or
-                  not isinstance(result.get('error'), dict)):
-                raise ValueError('API returned an invalid error response.')
-        elif args.operation == 'status' and status == 200:
-            if result.get('ok') is not True or not isinstance(result.get('result'), dict):
-                raise ValueError('API returned invalid status diagnostics.')
+            status, result = exchange(base, key, args.operation, body)
+        except UnexpectedRedirect:
+            print('API request refused: unexpected redirect; key was not forwarded.', file=sys.stderr)
+            if args.operation == 'command':
+                print('Command outcome may be unknown. Inspect actual state; do not retry under a new ID.', file=sys.stderr)
+            return 1
         print(json.dumps(result, indent=2, ensure_ascii=False))
         if args.operation == 'command' and (status >= 500 or status in (409, 422)):
             print('Command outcome may be unknown. Inspect actual state; do not retry under a new ID.', file=sys.stderr)

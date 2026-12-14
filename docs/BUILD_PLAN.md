@@ -220,3 +220,5 @@ transport failure, HTTP 422 browser error (possibly partial execution), or
 invalid response may have an unknown outcome. It never
 retries or forwards a key to a redirect. Status reports diagnostics with a
 successful query exit code independently of command readiness.
+
+The production acceptance CLI reuses the authenticated transport in scripts/client.py. Its linear probe sequence is ready/baseline verified -> correlated read or exact duplicate refusal -> counter verified -> pass; any mismatch terminates without retry. Tests use synthetic responses and verify no browser mutation or private identity output. Runtime mount identity, restart and session continuity remain independent gates.

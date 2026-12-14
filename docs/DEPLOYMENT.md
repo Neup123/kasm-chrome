@@ -492,3 +492,28 @@ transport failure, HTTP 422 browser error (possibly partial execution), or
 invalid response may have an unknown outcome. It never
 retries or forwards a key to a redirect. Status reports diagnostics with a
 successful query exit code independently of command readiness.
+
+## Read-only browser acceptance checker
+
+Use the existing protected CLI environment (HTTPS API URL and key file).
+Keep all other clients quiesced. Generate and retain one canonical UUID
+locally, and use the exact reviewed extension version and observed baseline
+ledger usage. For example, on a fresh ledger:
+
+```bash
+python3 scripts/client.py acceptance-before --probe-id "$PROBE_ID" --expected-version 0.1.4 --expected-used 0
+# Independently verify the same volume, disable bootstrap and recreate the driver.
+python3 scripts/client.py acceptance-after --probe-id "$PROBE_ID" --expected-version 0.1.4 --expected-used 1
+```
+
+The before phase requires ready bridge, zero pending commands, available ledger,
+successful correlated containers.list and exactly one new entry. The after phase
+requires the retained ID to return HTTP 409 DUPLICATE_ID without increasing
+usage, then verifies a new read ID and exactly one new entry. The caller supplies
+the baseline; a mismatch aborts. There are no automatic retries, no browser
+mutations, no raw container identities or response bodies in checker output.
+The checker consumes one ledger entry per successful phase. Retain the probe
+ID and summary privately. On failure keep clients quiesced and reconcile;
+do not generate replacement IDs blindly. This check does not itself restart
+containers, verify actual mounts, prove browser session continuity or prove
+real ChatGPT effects. Independent runtime inspection remains required.
