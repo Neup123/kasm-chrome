@@ -76,11 +76,53 @@ PY
   echo 'PASS: stock Firefox Release signed policy installation and live bridge'
   exit 0
 fi
-docker exec "$browser" firefox-esr --version
+docker exec "$browser" firefox-esr --version | tee "$tmp/esr-version"
+grep -qi esr "$tmp/esr-version"
+docker image inspect "$prefix-firefox" --format 'TESTED_ESR_IMAGE_ID {{.Id}}'
+# Verify the actual Firefox installation record and installed XPI, not only
+# the ready bridge. This reads the synthetic CI profile, never a live profile.
+verify_unsigned_install() {
+  docker exec -i "$browser" python3 - "$version" "$1" <<'PY'
+import hashlib, json, pathlib, sys, time, zipfile
+profile = pathlib.Path('/esr-profile')
+extension_id = 'kasm-agent@chabad.gr'
+built = pathlib.Path('/opt/kasm-driver/companion.xpi')
+policy = json.loads(pathlib.Path('/etc/firefox/policies/policies.json').read_text())['policies']
+assert policy['Preferences']['xpinstall.signatures.required'] == {'Value': False, 'Status': 'locked'}
+assert policy['ExtensionSettings']['*'] == {'installation_mode': 'blocked'}
+assert policy['ExtensionSettings'][extension_id] == {'installation_mode': 'force_installed', 'install_url': 'file:///opt/kasm-driver/companion.xpi'}
+with zipfile.ZipFile(built) as archive:
+    assert not any(name.startswith('META-INF/') for name in archive.namelist()), 'Expected unsigned source package'
+    assert json.loads(archive.read('manifest.json'))['version'] == sys.argv[1]
+expected = hashlib.sha256(built.read_bytes()).hexdigest()
+for _ in range(45):
+    try:
+        addons = json.loads((profile/'extensions.json').read_text())['addons']
+        addon = next(a for a in addons if a['id'] == extension_id)
+        installed = profile/'extensions'/(extension_id+'.xpi')
+        if (addon.get('version') == sys.argv[1] and addon.get('active') is True
+                and addon.get('appDisabled') is False and addon.get('userDisabled') is False
+                and isinstance(addon.get('signedState'), int) and addon['signedState'] < 2
+                and installed.is_file() and hashlib.sha256(installed.read_bytes()).hexdigest() == expected):
+            print('PASS: ESR active unsigned source extension', json.dumps({
+                'phase': sys.argv[2], 'id': extension_id, 'version': addon['version'],
+                'active': addon['active'], 'signedState': addon['signedState'],
+                'appDisabled': addon['appDisabled'], 'userDisabled': addon['userDisabled'],
+                'installed_xpi_sha256': expected, 'signature_entries_present': False
+            }))
+            break
+    except (OSError, ValueError, KeyError, StopIteration):
+        pass
+    time.sleep(1)
+else:
+    raise SystemExit('ESR did not report active unsigned source-identical extension')
+PY
+}
 # Only disposable synthetic fixture images may be exported by this harness.
 shot_args=()
 if [ -n "${RUNNER_TEMP:-}" ]; then shot_args+=(--save-fixture-shots); fi
 docker exec -i "$driver" node - "$version" "${shot_args[@]}" < scripts/esr-smoke.js
+verify_unsigned_install initial
 docker restart "$driver"
 docker exec -i "$driver" node - "$version" --after-restart "${shot_args[@]}" < scripts/esr-smoke.js
 # Profile layout differs across Firefox versions. Verify the actual running
@@ -109,6 +151,7 @@ time.sleep(15)
 PY
 docker restart --time 30 "$browser"
 docker exec -i "$driver" node - "$version" --after-restart --after-browser-restart "${shot_args[@]}" < scripts/esr-smoke.js
+verify_unsigned_install browser-restart
 if [ -n "${RUNNER_TEMP:-}" ]; then
   mkdir -p "$RUNNER_TEMP/kasm-esr-fixture-images"
   docker cp "$driver:/tmp/esr-smoke-fixture-images/." "$RUNNER_TEMP/kasm-esr-fixture-images/"

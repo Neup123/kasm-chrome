@@ -1,6 +1,16 @@
 # Deployment and live acceptance
 
-## Status and release gates
+## Private ESR deployment path
+
+The dedicated managed ESR application uses `/docker-compose.esr-test.yml`
+and `firefox/Dockerfile.esr`, with an unsigned source-built and source-verified
+local extension. AMO signing and stock Release signature acceptance are not
+gates for that path. Preserve the existing ESR profile, service identities,
+network, secrets and derived policy; verify backup and actual mount identity
+before upgrading. See [ESR deployment](ESR-EXPERIMENT.md). The instructions
+below for standard Firefox Release retain their original signature gate.
+
+## Status and release gates (standard Firefox Release)
 
 This guide is an executable handoff for the deployment agent. It is not a
 claim that an image has been built or that the production acceptance checks

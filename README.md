@@ -1,13 +1,16 @@
 # Kasm Firefox Agent Driver
 
-Operate an existing Kasm Firefox browser through a private driver and a signed
-Manifest V2 companion extension. Named Firefox containers keep sessions apart
+Operate an existing Kasm Firefox browser through a private driver and a
+Manifest V2 companion extension. The dedicated managed ESR build installs the
+reviewed source unsigned; the separate standard Firefox Release build uses
+a signed package. Named Firefox containers keep sessions apart
 inside the existing browser and persistent home volume.
 
-**Release status:** Firefox runtime fixes have passed a local browser test.
-The new 0.1.1 source requires a matching AMO-signed extension before the
-Kasm image builds. The previous 0.1.0 XPI must not be reused. See
-[verification](docs/VERIFICATION.md) for the boundary of the local test.
+**Private ESR deployment:** use [the ESR guide](docs/ESR-EXPERIMENT.md) and
+`docker-compose.esr-test.yml`. The browser image packages the extension from
+source and installs it using the existing enterprise policy; no AMO signing
+step is required. Standard Firefox Release still requires a source-matching
+signed XPI. See [verification](docs/VERIFICATION.md) for earlier test history.
 
 ## How it works
 
@@ -25,7 +28,7 @@ flowchart TD
     Firefox --> Containers["Named Firefox containers in the existing browser"]
     Vault["Vault: runtime managed-storage secret"] --> Firefox
     Vault --> Driver
-    Policy["Custom image: policy and signed XPI"] --> Firefox
+    Policy["Custom image: policy and source-verified XPI"] --> Firefox
 ```
 
 The driver exposes no host port. `/ws`, placeholder pages and the XPI have no

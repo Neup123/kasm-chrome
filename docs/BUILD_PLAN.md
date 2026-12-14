@@ -120,3 +120,16 @@ the existing signing path; both terminate on failure with no automatic retry.
 The GET validates authentication/read permission, not upload policy. Tests
 verify real local JWT construction with synthetic credentials and mock HTTP;
 only a protected dispatch proves the actual AMO credentials work.
+
+## Managed private ESR build path
+
+For the dedicated private ESR stack, the previously tested ESR recipe is the
+supported unsigned build path. Package reviewed extension source inside the
+image build, verify payload identity and force-install the local XPI using the
+existing derived ESR policy. AMO is not a dependency of this path. Retain the
+signed standard Firefox Release recipe separately. Preserve the existing
+ESR Compose service, volume, network, driver and credential contracts. No
+state-machine changes. Disposable CI verifies native ESR install metadata,
+unsigned archive bytes, authenticated bridge and restart persistence; live
+Coolify upgrade and actual profile preservation require separate preflight
+and runtime evidence. See docs/ESR-EXPERIMENT.md.
