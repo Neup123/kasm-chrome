@@ -312,3 +312,35 @@ These primary sources establish supported mechanisms; they do not prove the
 installed server versions, the current image digest, an AMO approval, the live
 router state or any acceptance result. The live preflight and deployed
 acceptance checks resolve those uncertainties.
+
+## AMO authentication-only diagnostic
+
+The protected `amo-signing` environment remains the only signing context.
+GitHub environment secrets take precedence over repository and organization
+secrets with the same name. Check **Settings > Environments > amo-signing**
+for the two names AMO_JWT_ISSUER and AMO_JWT_SECRET and their update times;
+update the matched pair in that environment if stale. Never disclose values.
+A fresh repository-level pair does not replace existing environment secrets.
+
+Dispatch `sign.yml` on the candidate branch with boolean input
+`auth_only=true` to perform a read-only authenticated GET of the AMO upload
+resource using the same web-ext 10.8.0 JWT signer and protected secrets.
+No upload, signing, artifact publication or deployment runs in this mode.
+Use a new dispatch, not a rerun of an older commit. Normal signing retains
+`auth_only=false` (default). The wrapper trims outer paste whitespace,
+rejects malformed raw credential formats and preserves all internal bytes.
+
+Only fixed diagnostics are emitted: UNKNOWN_ISSUER / INVALID_API_KEY suggest
+an inactive or wrong issuer; SIGNATURE_DECODE_FAILED can mean a mismatch or
+invalid signature; DEVELOPER_AGREEMENT_REQUIRED and ACCOUNT_DISABLED require
+account action; CLOCK_SKEW / TOKEN_LIFETIME / SIGNATURE_EXPIRED require token
+or runner-clock investigation. UNCLASSIFIED means the body did not match a
+known message, not that credentials were validated. HTTP 200 on the GET
+establishes authentication and read permission, not upload authorization or
+signing success. No raw response body, JWT, credential or fingerprint is
+printed. The auth check does not create or inspect extension versions.
+
+Sources: [AMO JWT authentication](https://github.com/mozilla/addons-server/blob/master/src/olympia/api/authentication.py),
+[JWT decoding](https://github.com/mozilla/addons-server/blob/master/src/olympia/api/jwt_auth.py),
+[credential generation](https://github.com/mozilla/addons-server/blob/master/src/olympia/api/models.py),
+[GitHub secrets precedence](https://docs.github.com/en/actions/security-for-github-actions/security-guides/about-secrets#naming-your-secrets).

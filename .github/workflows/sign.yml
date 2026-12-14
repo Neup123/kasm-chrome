@@ -1,6 +1,11 @@
 name: Sign unlisted extension
 on:
   workflow_dispatch:
+    inputs:
+      auth_only:
+        description: 'Read-only AMO authentication check; do not upload or sign'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -20,22 +25,34 @@ jobs:
           node-version: '24.22.3'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Check AMO authentication without upload
+        if: ${{ inputs.auth_only }}
+        run: node scripts/amo-auth-check.js
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
       - run: npm test
+        if: ${{ !inputs.auth_only }}
       - run: npm run lint:extension
+        if: ${{ !inputs.auth_only }}
       - run: npm run build:extension
+        if: ${{ !inputs.auth_only }}
       - run: npm run sign:extension
+        if: ${{ !inputs.auth_only }}
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: failure()
+        if: ${{ failure() && !inputs.auth_only }}
         with:
           name: amo-local-verification-diagnostic
           path: artifacts/amo/*.xpi
           retention-days: 1
           if-no-files-found: ignore
       - run: npm run verify:signed
+        if: ${{ !inputs.auth_only }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !inputs.auth_only }}
         with:
           name: kasm-agent-signed
           path: |

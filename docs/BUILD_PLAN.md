@@ -104,3 +104,15 @@ or screenshot persistence. The broad browser permission is disclosed; command
 scope remains restricted. The API schema, operator guide, AMO disclosure and
 acceptance checklist are updated together. Real ChatGPT and signed native
 image acceptance require the separately authorized isolated environment.
+
+## AMO authentication diagnosis
+
+Retain the protected signing environment, pinned web-ext client and extension
+version. Add a read-only dispatch option that reuses its JWT signer; no signing
+or artifact side effects in auth-only mode. Input normalization/validation
+and an exact allowlisted remote-error classifier are shared with signing.
+The dispatch input is immutable: auth_only=true selects GET only, false selects
+the existing signing path; both terminate on failure with no automatic retry.
+The GET validates authentication/read permission, not upload policy. Tests
+verify real local JWT construction with synthetic credentials and mock HTTP;
+only a protected dispatch proves the actual AMO credentials work.

@@ -7,13 +7,15 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {spawnSync} = require('node:child_process');
 const {signingDiagnostic} = require('./signing-diagnostics');
+const {readCredentials} = require('./amo-credentials');
 
 function stop(message) { console.error(message); process.exit(1); }
 const root = path.resolve(__dirname, '..');
 process.chdir(root);
-const issuer = process.env.AMO_JWT_ISSUER;
-const secret = process.env.AMO_JWT_SECRET;
-if (!issuer || !secret) stop('Signing blocked: inject AMO_JWT_ISSUER and AMO_JWT_SECRET through the approved secure channel. Do not paste credentials into chat.');
+let credentials;
+try { credentials=readCredentials(); } catch(error) { stop(error.message); }
+const {issuer,secret,trimmed}=credentials;
+if(trimmed) console.log('AMO_CREDENTIAL_INPUT normalized_outer_whitespace=true');
 const outputDir = path.join(root, 'artifacts', 'amo');
 fs.mkdirSync(outputDir, {recursive:true});
 if (fs.readdirSync(outputDir).some(name => name.endsWith('.xpi'))) stop('Signing blocked: artifacts/amo already contains an XPI. Inspect it before another submission.');

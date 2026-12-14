@@ -4,6 +4,8 @@ const assert=require('node:assert/strict');
 const {signingDiagnostic}=require('../scripts/signing-diagnostics');
 
 const secret='synthetic-secret-never-log';
+const fakeIssuer='user:123456:789';
+const fakeSecret='aB'.repeat(32);
 const raw=`{ "detail": "${secret}", "url": "https://example.invalid/${secret}" }`;
 const cases=[
   ['Upload failed: Unauthorized','HTTP_401','UPLOAD',401],
@@ -23,7 +25,7 @@ const cases=[
 for(const [header,code,stage,http] of cases){
   test(`signing diagnostic ${header.split(':')[0].split(' ')[0]} ${code} ${stage} ${http}`,()=>{
     const result=signingDiagnostic({status:1,stdout:secret,stderr:`\nWebExtError: ${header}\n${raw}\n at ${secret}`},808);
-    assert.equal(result,`AMO_SIGN_FAILURE code=${code} stage=${stage} http=${http} child_exit=1 elapsed_ms=808`);
+    assert.equal(result,`AMO_SIGN_FAILURE code=${code} stage=${stage} http=${http} child_exit=1 elapsed_ms=808`+([401,403].includes(http)?" auth_reason=UNCLASSIFIED":""));
     assert.ok(!result.includes(secret));
   });
 }
@@ -49,24 +51,26 @@ test('real signing wrapper reports a simulated CLI failure without leaking outpu
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'kasm-sign-test-'));
   try{
     fs.mkdirSync(path.join(root,'scripts'));
-    for(const name of ['sign-extension.js','signing-diagnostics.js']){
+    for(const name of ['sign-extension.js','signing-diagnostics.js','amo-credentials.js']){
       fs.copyFileSync(path.resolve(__dirname,'../scripts',name),path.join(root,'scripts',name));
     }
     const bin=path.join(root,'node_modules/web-ext/bin');
     fs.mkdirSync(bin,{recursive:true});
     fs.writeFileSync(path.join(bin,'web-ext.js'),[
+      "if(process.env.WEB_EXT_API_KEY!=='user:123456:789'||process.env.WEB_EXT_API_SECRET!=='aB'.repeat(32))process.exit(19);",
       "console.log(process.env.WEB_EXT_API_KEY);",
       "console.error('WebExtError: Upload failed: Unauthorized');",
       "console.error(JSON.stringify({detail:process.env.WEB_EXT_API_SECRET,url:'https://example.invalid/private'}));",
       "process.exit(1);"
     ].join('\n'));
     const r=spawnSync(process.execPath,[path.join(root,'scripts/sign-extension.js')],{
-      cwd:root,env:{...process.env,AMO_JWT_ISSUER:'synthetic-issuer-never-log',AMO_JWT_SECRET:secret},encoding:'utf8'
+      cwd:root,env:{...process.env,AMO_JWT_ISSUER:' '+fakeIssuer+'\n',AMO_JWT_SECRET:fakeSecret+'\r\n'},encoding:'utf8'
     });
     assert.equal(r.status,1);
     assert.match(r.stderr,/AMO_SIGN_FAILURE code=HTTP_401 stage=UPLOAD http=401 child_exit=1 elapsed_ms=\d+/);
     assert.match(r.stderr,/captured remote output was not printed/);
-    for(const value of [secret,'synthetic-issuer-never-log','example.invalid','WebExtError:']){
+    assert.match(r.stdout,/normalized_outer_whitespace=true/);
+    for(const value of [secret,fakeIssuer,fakeSecret,'example.invalid','WebExtError:']){
       assert.ok(!(r.stdout+r.stderr).includes(value));
     }
     assert.ok(!fs.existsSync(path.join(root,'artifacts/kasm-agent-signed.xpi')));
