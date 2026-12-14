@@ -152,3 +152,13 @@ reviewed checkout before starting production migration. Keep the Compose
 parity contract unchanged. Reuse check-compose.py; no new state machine.
 The check does not query Coolify, prove actual profile identity or execute a
 cutover. The deployment guide requires separate backup and profile checks.
+
+## Existing-profile selection guard
+
+Use native Firefox -profile with an explicit relative home-volume path, not
+an installation-specific default. Fail closed if missing, outside, symlinked,
+incomplete or conflicting with APP_ARGS; no persistent state or registry write.
+The disposable donor-copy smoke verifies migration selection independently
+of fresh ESR initialization. Live Release compatibility and exact path remain
+separate checks. Production topology parity allows only the ESR recipe and
+required KASM_FIREFOX_PROFILE input.

@@ -141,20 +141,25 @@ def validate(root: Path) -> None:
 
 
 def validate_production_esr(root: Path) -> None:
-    """Enforce complete production topology parity, except browser recipe.
+    """Enforce complete production topology parity, except browser recipe and explicit profile input.
 
-    The image must not select an alternate profile by default. This is a
-    source check; it does not prove which existing profile ESR will open.
+    The image must refuse implicit profile selection. This is a source
+    check; it does not prove the configured path matches the live profile.
     """
     production = yaml.safe_load((root / "docker-compose.yml").read_text())
     esr = yaml.safe_load((root / "docker-compose.esr.yml").read_text())
     require(production["services"]["firefox"]["build"]["dockerfile"] == "firefox/Dockerfile",
             "Standard Release recipe changed")
     production["services"]["firefox"]["build"]["dockerfile"] = "firefox/Dockerfile.esr"
-    require(esr == production, "Production ESR Compose must differ only in Firefox Dockerfile")
+    production["services"]["firefox"]["environment"]["KASM_FIREFOX_PROFILE"] = (
+        "${KASM_FIREFOX_PROFILE:?existing Firefox profile relative to /home/kasm-user required}")
+    require(esr == production, "Production ESR Compose must differ only in Firefox recipe and explicit profile input")
     recipe = (root / "firefox/Dockerfile.esr").read_text()
     require(not re.search(r"(?im)^\s*ENV\s+APP_ARGS(?:\s|=)", recipe),
-            "ESR image must inherit normal Kasm profile selection")
+            "ESR image must not select a fresh profile by default")
+    require('COPY firefox/select-esr-profile.py /opt/kasm-driver/select-esr-profile.py' in recipe
+            and 'ARGS="$(python3 /opt/kasm-driver/select-esr-profile.py)" || exit 1' in recipe,
+            "ESR startup must use the existing-profile guard")
     require("RUN python3 verify-xpi.py companion.xpi --source extension" in recipe,
             "ESR image must verify the source-built unsigned XPI")
     require("--require-signature" not in recipe and "kasm-agent-signed.xpi" not in recipe,

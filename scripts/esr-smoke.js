@@ -91,7 +91,8 @@ async function main(){
     assert.match(await read(a.name,tabs.tabId,'Local storage: A'),/Cookie session: A/);
     assert.match(await read(b.name,tabsB.tabId,'Local storage: B'),/Cookie session: B/);
     console.log('PASS: persistent isolation after restart');
-    const phase=process.argv.includes('--after-browser-restart')?'browser-restart':'driver-restart';
+    const phase=process.argv.includes('--after-profile-copy')?'initial':process.argv.includes('--after-browser-restart')?'browser-restart':'driver-restart';
+    if(process.argv.includes('--after-profile-copy')) console.log('PASS: copied pre-existing profile identities and data, no recreation or reseed');
     await captureFixturePair(a,tabs,b,tabsB,phase);
     return;
   }

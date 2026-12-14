@@ -4,7 +4,7 @@ on:
     branches: ['test/firefox-esr-private']
   pull_request:
     branches: [main, 'test/release-0.1.2-coolify-acceptance']
-    paths: ['extension/**', 'driver/**', 'scripts/esr-smoke.js', 'scripts/run-esr-smoke.sh', 'firefox/Dockerfile.esr', 'docker-compose.esr.yml', 'docker-compose.yml', '.github/workflows/esr-smoke.yml']
+    paths: ['extension/**', 'driver/**', 'scripts/esr-smoke.js', 'scripts/run-esr-smoke.sh', 'firefox/Dockerfile.esr', 'firefox/select-esr-profile.py', 'docker-compose.esr.yml', 'docker-compose.yml', '.github/workflows/esr-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read

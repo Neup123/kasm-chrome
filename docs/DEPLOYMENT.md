@@ -3,16 +3,21 @@
 ## Private ESR deployment path
 
 Production ESR uses `/docker-compose.esr.yml` and `firefox/Dockerfile.esr`,
-with an unsigned source-built and source-verified local extension. It is
-identical to standard production Compose except the Firefox recipe and
-inherits normal Kasm startup with the existing external home mount. The
+with an unsigned source-built and source-verified local extension. It retains standard production topology, changes the Firefox recipe and
+requires KASM_FIREFOX_PROFILE, the exact existing profile directory relative
+to the mounted /home/kasm-user. The
 isolated test application retains `/docker-compose.esr-test.yml` and its
 explicit test profile. AMO signing and stock Release signature acceptance are not
 gates for that path. Preserve the existing production home profile, service
 identities, network, secrets and derived policy; verify profile compatibility,
 backup and actual mount identity before upgrading. Stop the old application
 before starting its replacement, never share the live volume/port/routes.
-Verify actual profile selection before using it; never force a downgrade. See [ESR deployment](ESR-EXPERIMENT.md). The instructions
+Verify actual profile selection before using it; never force a downgrade.
+Read the running Release browser's about:support Profile Directory before
+cutover. Supply its path relative to /home/kasm-user in KASM_FIREFOX_PROFILE.
+Do not guess a leaf name from profiles.ini, use the new default ESR path,
+or modify registry/compatibility files. The startup guard refuses absent,
+invalid, incomplete or symlinked paths before launching ESR. See [ESR deployment](ESR-EXPERIMENT.md). The instructions
 below for standard Firefox Release retain their original signature gate.
 
 ### ESR in-place source selection and cutover

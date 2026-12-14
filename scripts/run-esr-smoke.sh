@@ -8,10 +8,11 @@ network="$prefix-net"
 driver="$prefix-driver"
 browser="$prefix-firefox"
 volume="$prefix-profile"
+donor="$prefix-donor"
 tmp=$(mktemp -d)
 cleanup() {
   docker rm -f "$browser" "$driver" >/dev/null 2>&1 || true
-  docker volume rm "$volume" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$donor" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   sudo rm -rf "$tmp"
 }
@@ -37,22 +38,24 @@ sudo chmod 0400 "$tmp/key" "$tmp/managed"
 chmod 0600 "$tmp/browser.env"
 docker network create --internal "$network"
 docker volume create "$volume"
-# Production ESR uses the existing home volume and inherited profile startup.
-profile_mount=/home/kasm-user
-profile_args=()
-if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
-  profile_mount=/esr-profile
-  profile_args=(--env "APP_ARGS=-profile /esr-profile")
-  docker run --rm --network none --user root --entrypoint /bin/sh \
-    --mount "type=volume,src=$volume,dst=/esr-profile" "$prefix-firefox" \
-    -c 'chown 1000:1000 /esr-profile && chmod 0700 /esr-profile'
+# Seed a compatible disposable donor profile via the isolated recipe.
+# The separate signed Release smoke keeps its original explicit test profile.
+profile_mount=/esr-profile
+profile_args=(--env "APP_ARGS=-profile /esr-profile")
+seed_volume="$volume"
+if [ "${SIGNED_RELEASE_SMOKE:-0}" != 1 ]; then
+  docker volume create "$donor"
+  seed_volume="$donor"
 fi
+docker run --rm --network none --user root --entrypoint /bin/sh \
+  --mount "type=volume,src=$seed_volume,dst=/esr-profile" "$prefix-firefox" \
+  -c 'chown 1000:1000 /esr-profile && chmod 0700 /esr-profile'
 docker run -d --name "$driver" --network "$network" --network-alias driver \
   --mount "type=bind,src=$tmp/key,dst=/run/secrets/driver_api_key,readonly" \
   --mount "type=bind,src=$tmp/managed,dst=/run/secrets/driver_managed_storage,readonly" \
   "$prefix-driver"
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
-  --env-file "$tmp/browser.env" "${profile_args[@]}" --mount "type=volume,src=$volume,dst=$profile_mount" \
+  --env-file "$tmp/browser.env" "${profile_args[@]}" --mount "type=volume,src=$seed_volume,dst=$profile_mount" \
   --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
   "$prefix-firefox"
 if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
@@ -81,6 +84,37 @@ PY
   echo 'PASS: stock Firefox Release signed policy installation and live bridge'
   exit 0
 fi
+# Establish original IDs and cookie/localStorage markers BEFORE migration.
+docker exec -i "$driver" node - "$version" < scripts/esr-smoke.js
+sleep 15
+docker stop --time 30 "$browser"
+docker rm "$browser"
+# Copy only synthetic fixture data to a separate Release-shaped home volume.
+# No production volume, real account, downgrade bypass or profile registry edit
+# on the real host. A pre-existing ESR-compatible donor is used deliberately.
+profile_rel=.mozilla/firefox/ci-copy.default-release
+docker run --rm --network none --user root --entrypoint /bin/sh \
+  --mount "type=volume,src=$donor,dst=/donor,readonly" \
+  --mount "type=volume,src=$volume,dst=/home/kasm-user" "$prefix-firefox" \
+  -c 'set -eu
+    p=/home/kasm-user/.mozilla/firefox/ci-copy.default-release
+    mkdir -p "$p"
+    cp -a /donor/. "$p/"
+    printf "[Profile0]\nName=default-release\nIsRelative=1\nPath=ci-copy.default-release\nDefault=1\n" > /home/kasm-user/.mozilla/firefox/profiles.ini
+    chown -R 1000:1000 /home/kasm-user/.mozilla
+    test -s "$p/containers.json" && test -s "$p/cookies.sqlite" && test -s "$p/compatibility.ini"'
+# Negative check: missing path must fail before Firefox runs.
+if docker run --rm --network none --entrypoint python3 \
+    --mount "type=volume,src=$volume,dst=/home/kasm-user" \
+    --env KASM_FIREFOX_PROFILE=.mozilla/firefox/nonexistent "$prefix-firefox" \
+    /opt/kasm-driver/select-esr-profile.py; then
+  echo 'Missing explicit profile was accepted'; exit 1
+fi
+docker run -d --name "$browser" --network "$network" --shm-size=512m \
+  --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" \
+  --mount "type=volume,src=$volume,dst=/home/kasm-user" \
+  --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
+  "$prefix-firefox"
 docker exec "$browser" firefox-esr --version | tee "$tmp/esr-version"
 grep -qi esr "$tmp/esr-version"
 docker image inspect "$prefix-firefox" --format 'TESTED_ESR_IMAGE_ID {{.Id}}'
@@ -104,11 +138,8 @@ with zipfile.ZipFile(built) as archive:
 expected = hashlib.sha256(built.read_bytes()).hexdigest()
 for _ in range(45):
     try:
-        profiles = [record.parent for base in (home/'.mozilla/firefox', home/'.config/mozilla/firefox')
-                    if base.is_dir() for record in base.rglob('extensions.json')
-                    if (record.parent/'containers.json').is_file() and (record.parent/'cookies.sqlite').is_file()]
-        assert len(profiles) <= 1, 'Multiple populated profiles in synthetic home'
-        profile = next(iter(profiles))
+        profile = home / os.environ["KASM_FIREFOX_PROFILE"]
+        assert profile.relative_to(home).as_posix() == ".mozilla/firefox/ci-copy.default-release"
         assert profile.resolve().is_relative_to(home.resolve()), 'Profile escaped home volume'
         addons = json.loads((profile/'extensions.json').read_text())['addons']
         addon = next(a for a in addons if a['id'] == extension_id)
@@ -135,7 +166,7 @@ PY
 # Only disposable synthetic fixture images may be exported by this harness.
 shot_args=()
 if [ -n "${RUNNER_TEMP:-}" ]; then shot_args+=(--save-fixture-shots); fi
-docker exec -i "$driver" node - "$version" "${shot_args[@]}" < scripts/esr-smoke.js
+docker exec -i "$driver" node - "$version" --after-restart --after-profile-copy "${shot_args[@]}" < scripts/esr-smoke.js
 verify_unsigned_install initial | tee "$tmp/initial-install"
 docker restart "$driver"
 docker exec -i "$driver" node - "$version" --after-restart "${shot_args[@]}" < scripts/esr-smoke.js

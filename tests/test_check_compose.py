@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -88,11 +89,15 @@ class ProductionEsrSourceTests(unittest.TestCase):
         self.check()
         self.assertEqual((ROOT / "docker-compose.esr.yml").read_text(),
                          self.release.replace("dockerfile: firefox/Dockerfile\n",
-                                              "dockerfile: firefox/Dockerfile.esr\n"))
+                                              "dockerfile: firefox/Dockerfile.esr\n")
+                         .replace("      VNC_PW: ${VNC_PW:?existing VNC secret required}\n",
+                                  "      VNC_PW: ${VNC_PW:?existing VNC secret required}\n"
+                                  "      KASM_FIREFOX_PROFILE: ${KASM_FIREFOX_PROFILE:?existing Firefox profile relative to /home/kasm-user required}\n"))
 
     def test_reject_production_parity_drift(self):
         for name, mutate in {
             "profile": lambda c: c["services"]["firefox"].update(volumes=["esr-profile:/esr-profile"]),
+            "missing profile input": lambda c: c["services"]["firefox"]["environment"].pop("KASM_FIREFOX_PROFILE"),
             "fresh args": lambda c: c["services"]["firefox"]["environment"].update(APP_ARGS="-profile /esr-profile"),
             "ports": lambda c: c["services"]["firefox"].pop("ports"),
             "routes": lambda c: c["services"]["firefox"]["labels"].pop(),
@@ -133,6 +138,42 @@ class EsrSourceSelectionTests(unittest.TestCase):
         with self.assertRaises(checker.CheckError):
             checker.validate_esr_source_selection("", "a" * 40, "", "a" * 40,
                                                   "/docker-compose.esr.yml")
+
+
+class ExistingProfileSelectionTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("select_esr_profile", ROOT / "firefox/select-esr-profile.py")
+        self.selector = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.selector)
+
+    def test_explicit_profiles_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            for relative in (".mozilla/firefox/test.default-release", ".config/mozilla/firefox/other.default-release"):
+                profile = home / relative
+                profile.mkdir(parents=True)
+                for marker in ("prefs.js", "containers.json", "cookies.sqlite", "compatibility.ini"):
+                    (profile / marker).write_text("synthetic marker")
+                with patch.object(self.selector.os.path, "ismount", return_value=True):
+                    self.assertEqual(self.selector.select(home, relative, ""), "-profile " + str(profile))
+                    self.assertRaisesRegex(ValueError, "ESR_PROFILE_CONFLICTING_APP_ARGS",
+                                           self.selector.select, home, relative, "-allow-downgrade")
+                    (profile / "cookies.sqlite").unlink()
+                    self.assertRaisesRegex(ValueError, "ESR_PROFILE_INCOMPLETE",
+                                           self.selector.select, home, relative, "")
+                with patch.object(self.selector.os.path, "ismount", return_value=False):
+                    self.assertRaisesRegex(ValueError, "ESR_PROFILE_HOME_NOT_MOUNTED",
+                                           self.selector.select, home, relative, "")
+            (home / "linked").symlink_to(home / ".mozilla/firefox/test.default-release")
+            with patch.object(self.selector.os.path, "ismount", return_value=True):
+                for invalid in ("../outside", "/absolute", "foo bar", "foo/../bar", "a;cmd"):
+                    self.assertRaisesRegex(ValueError, "ESR_PROFILE_INVALID_PATH",
+                                           self.selector.select, home, invalid, "")
+                for absent in ("missing", "linked"):
+                    self.assertRaisesRegex(ValueError, "ESR_PROFILE_NOT_FOUND_OR_SYMLINK",
+                                           self.selector.select, home, absent, "")
+                self.assertRaisesRegex(ValueError, "ESR_PROFILE_REQUIRED", self.selector.select, home, "", "")
+                self.assertEqual(self.selector.select(home, "", "-profile /esr-profile"), "-profile /esr-profile")
 
 
 if __name__ == "__main__":

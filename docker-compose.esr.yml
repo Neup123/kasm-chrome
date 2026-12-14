@@ -8,6 +8,7 @@ services:
     image: kasm-agent-firefox:${DRIVER_IMAGE_TAG:?immutable release tag required}
     environment:
       VNC_PW: ${VNC_PW:?existing VNC secret required}
+      KASM_FIREFOX_PROFILE: ${KASM_FIREFOX_PROFILE:?existing Firefox profile relative to /home/kasm-user required}
     ports:
       - "6901:6901"
     expose:

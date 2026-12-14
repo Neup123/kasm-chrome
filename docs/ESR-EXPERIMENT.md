@@ -11,8 +11,8 @@ https://support.mozilla.org/en-US/kb/install-firefox-linux
 The image uses the existing Kasm base and startup loop, official Mozilla APT
 packages with checked repository key, the existing extension build and verifier,
 and derives its policy from the production policy. Only the experimental image
-turns off extension signature enforcement and blocks other extensions. The isolated Compose explicitly selects /esr-profile. Production ESR inherits
-normal Kasm startup and mounts the existing external home volume at /home/kasm-user. The private extension remains source-verified, not AMO-verified.
+turns off extension signature enforcement and blocks other extensions. The isolated Compose explicitly selects /esr-profile. Production ESR explicitly selects the existing profile within the external
+home volume at /home/kasm-user. The private extension remains source-verified, not AMO-verified.
 The test uses a separate internal network, synthetic credentials and new volume;
 no host ports or production resources are used. No AMO keys are required.
 
@@ -26,9 +26,8 @@ Limitations: no real ChatGPT account, no KasmVNC GUI click inventory, no Coolify
 production routing or existing profile migration. The production migration is approved; it requires a verified compatible
 existing profile, restorable backup and rollback preflight. Never bypass
 Firefox downgrade protection. Do not run Release and ESR concurrently against
-the same volume, driver alias, public routes or port. The disposable smoke
-uses a synthetic home mount and inherited profile startup; it does not prove
-that the existing production profile will be selected or compatible. The Kasm base is a rolling tag; capture the tested image digest
+the same volume, driver alias, public routes or port. The disposable smoke uses a synthetic home mount and explicit copied-profile
+startup; it does not establish the live profile path or version compatibility. The Kasm base is a rolling tag; capture the tested image digest
 before any promotion. State machine implementation is unchanged; the smoke
 test exercises the existing API and state transitions.
 
@@ -56,11 +55,12 @@ synthetic profile metadata, not browsing data or secrets.
 
 ## Production migration
 
-`docker-compose.esr.yml` is byte-identical to `docker-compose.yml` except
-for the Firefox Dockerfile path. The whole parsed configuration is checked
-for equality after that substitution. It uses the original external home
-volume, external network, routes, port, secrets and service names. The image
-no longer sets APP_ARGS, so the existing Kasm profile selection is inherited.
+`docker-compose.esr.yml` differs from `docker-compose.yml` only in the
+Firefox Dockerfile path and the required KASM_FIREFOX_PROFILE environment
+input. The whole parsed configuration is checked for equality after those
+substitutions. It uses the original external home
+volume, external network, routes, port, secrets and service names. The image guards native explicit profile selection, without a fresh-profile
+APP_ARGS default.
 Stop the old application before starting the replacement, verify that the
 exact previous profile and named container IDs are selected (do not create a
 replacement profile), and verify session and driver access. If Firefox chooses
@@ -75,3 +75,18 @@ The branch, full immutable commit and Compose path must be updated together.
 A successful isolated deployment of an older pin does not validate production
 profile migration. Keep the existing production application and verified home
 volume; do not attach the same profile to two running browsers.
+
+## Explicit profile selection after a fresh-profile cutover
+
+Release and ESR use per-installation profiles; a home volume alone does not
+select the old profile. Production Compose requires KASM_FIREFOX_PROFILE,
+relative to /home/kasm-user, taken from the live Release about:support Profile
+Directory. Startup selects this exact existing path with native -profile;
+it refuses missing/invalid/incomplete targets and conflicting APP_ARGS.
+No directory creation, registry rewrite or downgrade override. Isolated
+APP_ARGS=-profile /esr-profile remains a separate test-only option.
+The disposable integration seeds a real ESR-compatible donor, stops it,
+copies its data into a Release-shaped path in another home volume, then opens
+that exact copy and verifies original IDs and markers without reseeding.
+This tests profile selection, not compatibility with a newer Release build.
+Read live Release version/path and confirm compatibility before cutover.

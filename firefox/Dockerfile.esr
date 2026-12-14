@@ -32,12 +32,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 # Keep Kasm's startup loop and VNC, selecting the ESR executable explicitly.
 RUN grep -qx 'START_COMMAND="firefox"' /dockerstartup/custom_startup.sh \
     && grep -qx 'PGREP="firefox"' /dockerstartup/custom_startup.sh \
+    && grep -Fqx 'ARGS=${APP_ARGS:-$DEFAULT_ARGS}' /dockerstartup/custom_startup.sh \
     && sed -i 's/^START_COMMAND="firefox"$/START_COMMAND="firefox-esr"/;s/^PGREP="firefox"$/PGREP="firefox-esr"/' /dockerstartup/custom_startup.sh \
+    && sed -i 's|^ARGS=.*$|ARGS="$(python3 /opt/kasm-driver/select-esr-profile.py)" \|\| exit 1|' /dockerstartup/custom_startup.sh \
+    && grep -Fqx 'ARGS="$(python3 /opt/kasm-driver/select-esr-profile.py)" || exit 1' /dockerstartup/custom_startup.sh \
     && install -d -m 0755 /etc/firefox/policies /usr/lib/mozilla/managed-storage /opt/kasm-driver \
     && install -d -o 1000 -g 1000 -m 0700 /esr-profile
+COPY firefox/select-esr-profile.py /opt/kasm-driver/select-esr-profile.py
 COPY --from=verify /verify/policies-esr.json /etc/firefox/policies/policies.json
 COPY --from=verify /verify/companion.xpi /opt/kasm-driver/companion.xpi
 RUN chmod 0644 /etc/firefox/policies/policies.json /opt/kasm-driver/companion.xpi
 USER 1000
-# Inherit the normal Kasm home/profile startup. The isolated test Compose
-# explicitly selects /esr-profile; production must not override APP_ARGS.
+# Native explicit existing profile selection is mandatory in production.
+# Only isolated test Compose explicitly selects /esr-profile via APP_ARGS.
