@@ -99,3 +99,8 @@ The test uses the newer Kasm layout with a Release installation mapping;
 the exact live directory still comes from about:support, not the upstream
 recipe alone. Native process arguments and existing fixture data both prove
 selection in CI. The donor is compatible ESR data, not a Release downgrade.
+
+The migration fixture copies the initialized synthetic Kasm home (including
+.bashrc and desktop configuration) as well as the populated Firefox profile.
+Kasm's default-profile startup uses .bashrc to distinguish existing homes;
+copying only Firefox files does not represent an existing Kasm home.

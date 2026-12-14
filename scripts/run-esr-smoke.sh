@@ -9,10 +9,11 @@ driver="$prefix-driver"
 browser="$prefix-firefox"
 volume="$prefix-profile"
 donor="$prefix-donor"
+donor_home="$prefix-donor-home"
 tmp=$(mktemp -d)
 cleanup() {
   docker rm -f "$browser" "$driver" >/dev/null 2>&1 || true
-  docker volume rm "$volume" "$donor" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$donor" "$donor_home" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   sudo rm -rf "$tmp"
 }
@@ -43,9 +44,12 @@ docker volume create "$volume"
 profile_mount=/esr-profile
 profile_args=(--env "APP_ARGS=-profile /esr-profile")
 seed_volume="$volume"
+seed_home_args=()
 if [ "${SIGNED_RELEASE_SMOKE:-0}" != 1 ]; then
   docker volume create "$donor"
+  docker volume create "$donor_home"
   seed_volume="$donor"
+  seed_home_args=(--mount "type=volume,src=$donor_home,dst=/home/kasm-user")
 fi
 docker run --rm --network none --user root --entrypoint /bin/sh \
   --mount "type=volume,src=$seed_volume,dst=/esr-profile" "$prefix-firefox" \
@@ -55,7 +59,7 @@ docker run -d --name "$driver" --network "$network" --network-alias driver \
   --mount "type=bind,src=$tmp/managed,dst=/run/secrets/driver_managed_storage,readonly" \
   "$prefix-driver"
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
-  --env-file "$tmp/browser.env" "${profile_args[@]}" --mount "type=volume,src=$seed_volume,dst=$profile_mount" \
+  --env-file "$tmp/browser.env" "${profile_args[@]}" "${seed_home_args[@]}" --mount "type=volume,src=$seed_volume,dst=$profile_mount" \
   --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
   "$prefix-firefox"
 if [ "${SIGNED_RELEASE_SMOKE:-0}" = 1 ]; then
@@ -95,13 +99,21 @@ docker rm "$browser"
 profile_rel=.config/mozilla/firefox/kasm
 docker run --rm --network none --user root --entrypoint /bin/sh \
   --mount "type=volume,src=$donor,dst=/donor,readonly" \
+  --mount "type=volume,src=$donor_home,dst=/donor-home,readonly" \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" "$prefix-firefox" \
   -c 'set -eu
+    test -f /donor-home/.bashrc
+    cp -a /donor-home/. /home/kasm-user/
+    test -f /home/kasm-user/.bashrc
     p=/home/kasm-user/.config/mozilla/firefox/kasm
+    # This is the disposable fixture copy, not a live profile.
+    rm -rf "$p"
     mkdir -p "$p"
     cp -a /donor/. "$p/"
     printf "[Profile0]\nName=kasm\nIsRelative=1\nPath=kasm\nDefault=1\n\n[Install4F96D1932A9F858E]\nDefault=kasm\nLocked=1\n" > /home/kasm-user/.config/mozilla/firefox/profiles.ini
     chown -R 1000:1000 /home/kasm-user/.config/mozilla
+    chown 1000:1000 /home/kasm-user/.config /home/kasm-user
+    echo "PASS: full initialized Kasm home copied, not a blank home"
     test -s "$p/containers.json" && test -s "$p/cookies.sqlite" && test -s "$p/compatibility.ini"'
 # Negative check: missing path must fail before Firefox runs.
 if docker run --rm --network none --entrypoint python3 \
@@ -110,12 +122,22 @@ if docker run --rm --network none --entrypoint python3 \
     /opt/kasm-driver/select-esr-profile.py; then
   echo 'Missing explicit profile was accepted'; exit 1
 fi
+selected=$(docker run --rm --network none --entrypoint python3 \
+    --mount "type=volume,src=$volume,dst=/home/kasm-user" \
+    --env "KASM_FIREFOX_PROFILE=$profile_rel" "$prefix-firefox" \
+    /opt/kasm-driver/select-esr-profile.py)
+test "$selected" = "-profile /home/kasm-user/$profile_rel"
+echo 'PASS: explicit copied-profile guard resolves expected path before startup'
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" \
   --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
   "$prefix-firefox"
-docker exec "$browser" firefox-esr --version | tee "$tmp/esr-version"
+if ! docker exec "$browser" firefox-esr --version | tee "$tmp/esr-version"; then
+  docker inspect --format 'Browser startup state={{.State.Status}} exit={{.State.ExitCode}}' "$browser"
+  docker logs "$browser" 2>&1 | grep -Eo 'ESR_PROFILE_[A-Z_]+|Permission denied|Operation not permitted|No such file or directory|Profile already exists|Copying default profile to home directory' | tail -30 || true
+  exit 1
+fi
 grep -qi esr "$tmp/esr-version"
 docker image inspect "$prefix-firefox" --format 'TESTED_ESR_IMAGE_ID {{.Id}}'
 # Verify the actual Firefox installation record and installed XPI, not only
