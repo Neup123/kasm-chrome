@@ -158,7 +158,8 @@ Keep the existing volume and investigate unavailable storage; full capacity
 requires an explicit retention/upgrade decision, not ledger deletion. The
 CLI generates and prints an ID before sending when omitted, preserves supplied
 IDs, verifies successful command-response correlation, and warns that a
-transport failure or invalid response may have an unknown outcome. It never
+transport failure, HTTP 422 browser error (possibly partial execution), or
+invalid response may have an unknown outcome. It never
 retries or forwards a key to a redirect. Status reports diagnostics with a
 successful query exit code independently of command readiness.
 

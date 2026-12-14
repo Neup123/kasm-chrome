@@ -78,7 +78,7 @@ def main():
             if result.get('ok') is not True or not isinstance(result.get('result'), dict):
                 raise ValueError('API returned invalid status diagnostics.')
         print(json.dumps(result, indent=2, ensure_ascii=False))
-        if args.operation == 'command' and (status >= 500 or status == 409):
+        if args.operation == 'command' and (status >= 500 or status in (409, 422)):
             print('Command outcome may be unknown. Inspect actual state; do not retry under a new ID.', file=sys.stderr)
         return 0 if status == 200 and result.get('ok', True) else 1
     except (KeyError, OSError, ValueError, urllib.error.URLError, http.client.HTTPException):

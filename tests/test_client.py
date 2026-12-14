@@ -91,6 +91,17 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["error"]["code"],"DUPLICATE_ID")
         self.assertIn("do not retry under a new ID",err)
 
+    def test_browser_failure_may_be_partial_and_never_retried(self):
+        reply = {"id":"known-id","ok":False,"error":{"code":"BROWSER_ERROR","message":"Action failed after dispatch"}}
+        def respond(req, timeout):
+            self.assertEqual(json.loads(req.data)["id"], "known-id")
+            raise urllib.error.HTTPError(req.full_url,422,"browser error",{},io.BytesIO(json.dumps(reply).encode()))
+        code, out, err, calls = self.invoke({"cmd":"tabs.click","id":"known-id"}, respond)
+        self.assertEqual((code,calls),(1,1))
+        self.assertEqual(json.loads(out),reply)
+        self.assertIn("outcome may be unknown",err)
+        self.assertIn("do not retry under a new ID",err)
+
     def test_redirect_not_followed(self):
         def respond(req, timeout):
             raise urllib.error.HTTPError(req.full_url,302,"redirect",{},io.BytesIO(b""))
