@@ -133,7 +133,8 @@ acceptance timestamp and internal row number. Reservation is append-only:
 absent → accepted, with a unique constraint, synchronous EXTRA rollback journal
 and transactional commit. Accepted means the ID cannot be dispatched again,
 not that the browser action succeeded. Missing, invalid, or uncertain storage
-fails closed; no memory fallback or automatic initialization on startup.
+fails closed; no memory fallback or automatic repair. First-start initialization
+is allowed only in an empty dedicated mounted volume with explicit opt-in.
 The lifetime cap is 1,000,000 IDs (including reads); no automatic expiry or
 pruning. Full ledger returns 429 BUSY. Never delete or recreate a ledger to clear
 capacity or recover a failure. A new ID for the same action is not deduplicated.
@@ -160,3 +161,8 @@ IDs, verifies successful command-response correlation, and warns that a
 transport failure or invalid response may have an unknown outcome. It never
 retries or forwards a key to a redirect. Status reports diagnostics with a
 successful query exit code independently of command readiness.
+
+On first production deployment only, enable the ledger bootstrap opt-in for a
+confirmed new dedicated volume. After status confirms successful initialization,
+set the opt-in to zero for future deployments. Never enable it to repair missing
+or corrupt history. See [First-start ledger bootstrap](DEPLOYMENT.md#first-start-ledger-bootstrap).

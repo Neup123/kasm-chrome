@@ -157,7 +157,8 @@ not replay requests. Accepted IDs are durably reserved before dispatch in the
 separate driver ledger volume. Same-ID retries are refused across restarts;
 this is at-most-once acceptance, not proof of exactly-once effect. Use a unique
 caller-generated ID and inspect ambiguous outcomes before any new action.
-Provision the ledger once before deploying; see the deployment guide.
+For a new ledger, configure the first-deployment opt-in and dedicated volume;
+the driver initializes it on startup. See the [deployment guide](docs/DEPLOYMENT.md#first-start-ledger-bootstrap).
 
 ## Build, sign and deploy
 

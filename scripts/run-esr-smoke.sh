@@ -9,12 +9,14 @@ driver="$prefix-driver"
 browser="$prefix-firefox"
 volume="$prefix-profile"
 ledger="$prefix-ledger"
+negative_ledger="$prefix-ledger-negative"
+negative_driver="$prefix-ledger-negative"
 donor="$prefix-donor"
 donor_home="$prefix-donor-home"
 tmp=$(mktemp -d)
 cleanup() {
-  docker rm -f "$browser" "$driver" >/dev/null 2>&1 || true
-  docker volume rm "$volume" "$donor" "$donor_home" "$ledger" >/dev/null 2>&1 || true
+  docker rm -f "$browser" "$driver" "$negative_driver" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$donor" "$donor_home" "$ledger" "$negative_ledger" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   sudo rm -rf "$tmp"
 }
@@ -41,7 +43,35 @@ chmod 0600 "$tmp/browser.env"
 docker network create --internal "$network"
 docker volume create "$volume"
 docker volume create "$ledger"
-docker run --rm --network none --mount "type=volume,src=$ledger,dst=/var/lib/kasm-driver" "$prefix-driver" node driver/acceptance-ledger.js --initialize
+docker volume create "$negative_ledger"
+# Exercise the real image CMD with synthetic secrets and no browser or network.
+# A refused start must be an application exit, not a Docker or timeout failure.
+expect_ledger_refusal() {
+  local flag="$1"; shift
+  local code=0
+  timeout 20s docker run --rm --name "$negative_driver" --network none \
+    --env "KASM_DRIVER_LEDGER_BOOTSTRAP=$flag" \
+    --mount "type=bind,src=$tmp/key,dst=/run/secrets/driver_api_key,readonly" \
+    --mount "type=bind,src=$tmp/managed,dst=/run/secrets/driver_managed_storage,readonly" \
+    "$@" "$prefix-driver" > "$tmp/ledger-refusal.log" 2>&1 || code=$?
+  test "$code" = 1
+  grep -Fq 'Driver configuration or acceptance ledger is invalid' "$tmp/ledger-refusal.log"
+}
+negative_mount="type=volume,src=$negative_ledger,dst=/var/lib/kasm-driver"
+expect_ledger_refusal 1
+expect_ledger_refusal 0 --mount "$negative_mount"
+docker run --rm --network none --mount "$negative_mount" "$prefix-driver" node -e \
+  'require("node:fs").writeFileSync("/var/lib/kasm-driver/foreign","keep")'
+expect_ledger_refusal 1 --mount "$negative_mount"
+docker run --rm --network none --mount "$negative_mount" "$prefix-driver" node -e \
+  'const fs=require("node:fs"), p="/var/lib/kasm-driver/"; if(fs.readFileSync(p+"foreign","utf8")!=="keep" || fs.existsSync(p+"acceptance.sqlite")) process.exit(1); fs.unlinkSync(p+"foreign"); fs.writeFileSync(p+"acceptance.sqlite","corrupt")'
+expect_ledger_refusal 1 --mount "$negative_mount"
+docker run --rm --network none --mount "$negative_mount" "$prefix-driver" node -e \
+  'const fs=require("node:fs"), p="/var/lib/kasm-driver/"; if(fs.readFileSync(p+"acceptance.sqlite","utf8")!=="corrupt") process.exit(1); fs.unlinkSync(p+"acceptance.sqlite"); fs.writeFileSync(p+".ledger-initialized","kasm-driver-ledger-v1\n")'
+expect_ledger_refusal 1 --mount "$negative_mount"
+docker run --rm --network none --mount "$negative_mount" "$prefix-driver" node -e \
+  'const fs=require("node:fs"), p="/var/lib/kasm-driver/"; if(fs.existsSync(p+"acceptance.sqlite") || fs.readFileSync(p+".ledger-initialized","utf8")!=="kasm-driver-ledger-v1\n") process.exit(1)'
+echo 'PASS: actual driver refuses missing mount, unapproved empty volume, foreign contents, corrupt database and marker-only interrupted initialization'
 # Seed a compatible disposable donor profile via the isolated recipe.
 # The separate signed Release smoke keeps its original explicit test profile.
 profile_mount=/esr-profile
@@ -59,12 +89,13 @@ docker run --rm --network none --user root --entrypoint /bin/sh \
   -c 'chown 1000:1000 /esr-profile && chmod 0700 /esr-profile'
 start_driver() {
   docker run -d --name "$driver" --network "$network" --network-alias driver \
+  --env "KASM_DRIVER_LEDGER_BOOTSTRAP=$1" \
   --mount "type=volume,src=$ledger,dst=/var/lib/kasm-driver" \
   --mount "type=bind,src=$tmp/key,dst=/run/secrets/driver_api_key,readonly" \
   --mount "type=bind,src=$tmp/managed,dst=/run/secrets/driver_managed_storage,readonly" \
   "$prefix-driver"
 }
-start_driver
+start_driver 1
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --env-file "$tmp/browser.env" "${profile_args[@]}" "${seed_home_args[@]}" --mount "type=volume,src=$seed_volume,dst=$profile_mount" \
   --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
@@ -303,11 +334,12 @@ fi
 docker stop "$driver"
 test "$(docker inspect --format '{{.State.Running}}' "$driver")" = false
 docker rm "$driver"
-start_driver
+start_driver 0
 test "$(docker inspect --format '{{.Id}}' "$driver")" != "$old_driver"
 test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/kasm-driver"}}{{.Name}}{{end}}{{end}}' "$driver")" = "$ledger"
 docker exec -i "$driver" sh -c 'cat >/tmp/esr-smoke-identities.json' < "$tmp/identities"
-echo 'PASS: both services stopped, driver recreated with original acceptance ledger volume'
+docker exec "$driver" test -f /var/lib/kasm-driver/.ledger-initialized
+echo 'PASS: both services stopped, driver recreated with original acceptance ledger volume and bootstrap disabled'
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" \

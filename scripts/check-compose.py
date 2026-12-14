@@ -79,7 +79,8 @@ def validate(root: Path) -> None:
     require(firefox.get("volumes") == ["kasm-profile:/home/kasm-user"], "Firefox must preserve the home volume mount")
     require(firefox.get("shm_size") == "512mb", "Firefox shared memory must stay 512mb")
     require(driver.get("volumes") == ["driver-ledger:/var/lib/kasm-driver"], "Driver acceptance ledger mount required")
-    require(compose["volumes"]["driver-ledger"] == {"external": True, "name": "${KASM_DRIVER_LEDGER_VOLUME}"}, "Dedicated external acceptance ledger required")
+    require(compose["volumes"]["driver-ledger"] == {"name": "${KASM_DRIVER_LEDGER_VOLUME:?dedicated ledger volume name required}"}, "Dedicated persistent Compose-managed acceptance ledger required")
+    require(driver["environment"].get("KASM_DRIVER_LEDGER_BOOTSTRAP") == "${KASM_DRIVER_LEDGER_BOOTSTRAP:-0}", "Production ledger bootstrap must be explicit and off by default")
     require(not driver.get("ports"), "Driver must not publish any port")
     require(driver.get("expose") == ["8080"], "Driver internal port must be 8080")
     require(not driver.get("read_only"), "Environment-backed Compose secrets require a writable container filesystem")
@@ -174,6 +175,7 @@ def validate_production_esr(root: Path) -> None:
     isolated = yaml.safe_load((root / "docker-compose.esr-test.yml").read_text())
     require(isolated["services"]["driver"].get("volumes") == ["driver-ledger:/var/lib/kasm-driver"]
             and isolated["volumes"].get("driver-ledger") == {}, "Isolated ESR ledger must be project-scoped")
+    require(isolated["services"]["driver"]["environment"].get("KASM_DRIVER_LEDGER_BOOTSTRAP") == "1", "Disposable ESR ledger must bootstrap on first start")
     require(isolated["services"]["firefox"]["environment"].get("APP_ARGS") == "-profile /esr-profile",
             "Only isolated ESR Compose selects the dedicated test profile")
 
@@ -243,6 +245,7 @@ def validate_isolated(root: Path) -> None:
             "Isolated gateway ports changed")
     require(services["gateway"].get("environment", {}).get("SERVICE_URL_GATEWAY_80") == "/",
             "Isolated gateway route declaration changed")
+    require(services["driver"]["environment"].get("KASM_DRIVER_LEDGER_BOOTSTRAP") == "1", "Disposable acceptance ledger must bootstrap on first start")
     require(services["driver"].get("user") == "1000:1000"
             and services["driver"].get("cap_drop") == ["ALL"]
             and "no-new-privileges:true" in services["driver"].get("security_opt", []),
@@ -286,6 +289,7 @@ def validate_runtime() -> None:
         require(bool(re.fullmatch(r"[A-Za-z0-9_@.,-]+", os.environ[name])), f"Invalid parameter shape: {name}")
         require("gzip" not in os.environ[name].lower(), "Gzip middleware is forbidden")
     require(os.environ["KASM_DRIVER_LEDGER_VOLUME"] != os.environ["KASM_PROFILE_VOLUME"], "Ledger and profile volumes must be distinct")
+    require(os.environ.get("KASM_DRIVER_LEDGER_BOOTSTRAP", "0") in ("0", "1"), "Ledger bootstrap must be 0 or 1")
     require(len(os.environ["BROWSER_AUTH_MIDDLEWARES"].split(",")) >= 2, "Preserve both the Authelia and Kasm header-injection middlewares")
 
 

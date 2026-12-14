@@ -131,7 +131,8 @@ command that prints resolved secrets into a recorded console.
 | `AMO_JWT_SECRET` | Signing-only secret | AMO Signing API secret; never needed at runtime. |
 | `DRIVER_IMAGE_TAG` | Nonsecret | Unique immutable release tag, preferably the reviewed commit SHA. Never reuse a previous release's tag. |
 | `KASM_PROFILE_VOLUME` | Nonsecret | Exact existing Docker volume mounted at `/home/kasm-user`; inspect it, never guess it. |
-| `KASM_DRIVER_LEDGER_VOLUME` | Nonsecret | Separate external volume for the driver ledger, explicitly provisioned and initialized once. Must not be the browser profile volume. |
+| `KASM_DRIVER_LEDGER_VOLUME` | Nonsecret | Stable separate Compose-managed named volume for the driver ledger. Must not be the browser profile volume. |
+| `KASM_DRIVER_LEDGER_BOOTSTRAP` | Nonsecret | `1` only for first deployment of a confirmed new volume; set to `0` afterward (default). Existing valid ledgers reopen with either value. |
 | `KASM_DOCKER_NETWORK` | Nonsecret | Exact existing network shared by the browser and the Traefik proxy; inspect it first. |
 | `DRIVER_PUBLIC_HOST` | Nonsecret | Existing browser hostname only, with no scheme, path or port. |
 | `TRAEFIK_HTTPS_ENTRYPOINT` | Nonsecret | Copy the current HTTPS entrypoint name. |
@@ -425,7 +426,8 @@ acceptance timestamp and internal row number. Reservation is append-only:
 absent → accepted, with a unique constraint, synchronous EXTRA rollback journal
 and transactional commit. Accepted means the ID cannot be dispatched again,
 not that the browser action succeeded. Missing, invalid, or uncertain storage
-fails closed; no memory fallback or automatic initialization on startup.
+fails closed; no memory fallback or automatic repair. First-start initialization
+is allowed only in an empty dedicated mounted volume with explicit opt-in.
 The lifetime cap is 1,000,000 IDs (including reads); no automatic expiry or
 pruning. Full ledger returns 429 BUSY. Never delete or recreate a ledger to clear
 capacity or recover a failure. A new ID for the same action is not deduplicated.
@@ -435,37 +437,42 @@ outcomes. On 409 DUPLICATE_ID or an ambiguous timeout/disconnect, inspect actual
 state rather than replaying under another ID. On 503 LEDGER_UNAVAILABLE stop
 new work and investigate the existing volume; a restart alone is not repair.
 
-### One-time ledger provisioning (new acceptance stream only)
+### First-start ledger bootstrap
 
-On the authorized Docker host, first confirm the new external volume name is
-unused and distinct from the existing browser profile, then create it. Set
-`KASM_DRIVER_LEDGER_VOLUME` to that exact nonsecret name. With the reviewed
-Compose file and its existing secure settings, build the driver and initialize
-only the new volume (no browser/profile mount and no secret values printed):
+Quiesce clients at cutover and reconcile every ambiguous command from the old
+driver before allowing new work. In Coolify set `KASM_DRIVER_LEDGER_VOLUME`
+to a new, unused stable name distinct from the existing browser profile.
+For this first deployment only set `KASM_DRIVER_LEDGER_BOOTSTRAP=1`.
+Compose creates the named volume, and the normal non-root driver startup
+requires the actual mount, reserves a private durable initialization marker,
+and exclusively initializes SQLite in an otherwise empty directory. No Docker
+host shell, separate initialization job, privilege change or credentials are
+needed. Unknown files, symlinks, empty/corrupt database, incompatible schema
+or a marker without a database are refused; startup never repairs or resets.
+An existing valid ledger is opened in place regardless of the opt-in.
 
-```bash
-docker volume create "$KASM_DRIVER_LEDGER_VOLUME"
-docker compose -f docker-compose.esr.yml build driver
-docker compose -f docker-compose.esr.yml run --rm --no-deps driver node driver/acceptance-ledger.js --initialize
-```
+Verify the expected volume identity and authenticated `/status` with
+`ledger.state=available`, expected initial usage, and bridge ready. Set
+`KASM_DRIVER_LEDGER_BOOTSTRAP=0` for subsequent deployments and verify the
+configuration. The default is off. Preserve the same volume across all driver
+replacements; do not use Compose down --volumes, volume pruning, resource
+deletion with volumes, or a new volume name to clear errors. Unlike the
+external browser profile, this named volume is Compose-managed, so destructive
+volume removal is not prevented by Compose. The opt-in must not remain enabled
+after initial acceptance: complete volume loss is otherwise indistinguishable
+from a new empty volume. A partial loss with a surviving marker always refuses.
 
-The initializer creates a mode-0600 file exclusively as UID 1000, and refuses
-an existing file. Never repeat initialization against a lost or uncertain
-ledger. Verify mount identity and preserve it across all driver replacements;
-quiesce clients at cutover and reconcile ambiguous commands accepted before
-upgrade. Both production Compose recipes mount the same separate external
-volume. Disposable ESR and Release acceptance recipes use their own named
-ledger; initialize their new project-scoped volume with the analogous Compose
-command before starting. The former signed preparation workflow initializes
-its own CI-only ledger, not the live one. No route, browser volume, policy or
-credential changes are required. Back up the ledger consistently; restoring an
-old snapshot can reallow already accepted IDs and requires explicit operator
-reconciliation. The native ESR test recreates both services after a verified
-planned browser exit, with the original profile and ledger volumes, rejects
-replayed read/mutation IDs and checks the synthetic mutation counter once.
-Node HTTP/WS tests independently inspect the committed SQLite row before
-SIGKILL and prove no replay frames, write-failure latch and capacity refusal.
-These are not live ChatGPT actions or a power-loss guarantee.
+Back up the ledger consistently; restoring an old snapshot can reallow
+already accepted IDs and requires explicit operator reconciliation. If rolling
+back to the old volatile driver, keep clients quiesced until all outstanding
+actions are reconciled and durable protection is restored. Never replay a
+previously accepted ID through an older driver. Disposable ESR and Release
+acceptance recipes use their own project-scoped volumes and bootstrap on
+first normal start. Native smoke uses a fresh volume, rejects five unsafe
+startup configurations and recreates the driver with the same volume and
+bootstrap disabled, verifying replay denial and fixture persistence.
+These checks do not prove power-loss durability, arbitrary storage identity,
+or real ChatGPT action outcomes.
 
 ## Driver readiness diagnostics and client correlation
 

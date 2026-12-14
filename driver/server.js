@@ -7,7 +7,7 @@ const path = require('node:path');
 const { WebSocketServer, WebSocket } = require('ws');
 const { validateCommand, LIMITS, PROTOCOL_VERSION } = require('../extension/protocol.js');
 const { validateConfig, secretEquals, loadConfig } = require('./config.js');
-const { openAcceptanceLedger, ACCEPTANCE, LEDGER_STATE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH } = require('./acceptance-ledger.js');
+const { openAcceptanceLedger, openStartupLedger, assertLedgerMounted, ACCEPTANCE, LEDGER_STATE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH } = require('./acceptance-ledger.js');
 
 const API_PREFIX = '/agent-driver/v1';
 const BRIDGE = Object.freeze({ DISCONNECTED: 'disconnected', HANDSHAKING: 'handshaking', READY: 'ready' });
@@ -86,7 +86,9 @@ function createDriver(input) {
   const logSink = input.log || (entry => process.stdout.write(JSON.stringify(entry) + '\n'));
   const fixtureHosts = new Set(input.fixtureHosts || ['driver:8080']);
   const pending = new Map();
-  const ledger = openAcceptanceLedger(input.ledgerPath, settings.maxReplayEntries);
+  const ledger = input.startupLedgerBootstrap === undefined
+    ? openAcceptanceLedger(input.ledgerPath, settings.maxReplayEntries)
+    : openStartupLedger(input.ledgerPath, input.startupLedgerBootstrap, settings.maxReplayEntries);
   let ledgerFailed = false;
   let bridgeState = BRIDGE.DISCONNECTED;
   let peer = null;
@@ -389,7 +391,12 @@ function serveFixture(req, res, url, hosts) {
 
 if (require.main === module) {
   let driver;
-  try { driver = createDriver({ ...loadConfig(), ledgerPath: DEFAULT_LEDGER_PATH }); }
+  try {
+    const config = loadConfig();
+    assertLedgerMounted(DEFAULT_LEDGER_PATH);
+    driver = createDriver({ ...config, ledgerPath: DEFAULT_LEDGER_PATH,
+      startupLedgerBootstrap: process.env.KASM_DRIVER_LEDGER_BOOTSTRAP ?? '0' });
+  }
   catch { process.stderr.write('Driver configuration or acceptance ledger is invalid; check private mounts.\n'); process.exit(1); }
   driver.listen().then(() => process.stdout.write('{"event":"listening","port":8080}\n')).catch(() => {
     process.stderr.write('Driver could not start.\n'); process.exit(1);

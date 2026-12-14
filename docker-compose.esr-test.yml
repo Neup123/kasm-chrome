@@ -32,6 +32,7 @@ services:
     image: kasm-esr-isolated-driver:${DRIVER_IMAGE_TAG:?immutable release tag required}
     environment:
       NODE_ENV: production
+      KASM_DRIVER_LEDGER_BOOTSTRAP: "1"
       PORT: "8080"
       DRIVER_MANAGED_STORAGE_FILE: /run/secrets/driver_managed_storage
       DRIVER_API_KEY_FILE: /run/secrets/driver_api_key

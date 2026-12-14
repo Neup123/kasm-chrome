@@ -205,3 +205,8 @@ enforces existing message-size and replay bounds. Screenshot bytes are not
 audit-logged or persisted. See the [operator guide](../docs/OPERATIONS.md#mode-and-screenshots)
 for permission rationale and failure handling. Signed/live acceptance is
 not established by mocked API/DOM tests.
+
+Production startup requires a dedicated mounted ledger. A new empty volume is
+initialized only with `KASM_DRIVER_LEDGER_BOOTSTRAP=1`; existing valid history
+reopens with either flag. Set the flag to `0` after initial acceptance. Missing,
+foreign, interrupted or corrupt storage refuses startup; see the deployment guide.

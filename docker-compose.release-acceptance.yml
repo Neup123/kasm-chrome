@@ -65,6 +65,7 @@ services:
       dockerfile: driver/Dockerfile
     environment:
       NODE_ENV: production
+      KASM_DRIVER_LEDGER_BOOTSTRAP: "1"
       PORT: "8080"
       DRIVER_MANAGED_STORAGE_FILE: /run/managed/kasm-agent@chabad.gr.json
       DRIVER_API_KEY_FILE: /run/secrets/driver_api_key

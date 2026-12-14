@@ -83,7 +83,7 @@ acceptance. AMO and live driver gates remain separate.
 
 ## Driver ledger prerequisite
 
-The driver requires an initialized project-scoped private ledger before first
-startup; see [Deployment](DEPLOYMENT.md#one-time-ledger-provisioning-new-acceptance-stream-only).
+The isolated driver initializes its own empty project-scoped private ledger
+on first normal start; see [Deployment](DEPLOYMENT.md#first-start-ledger-bootstrap).
 Do not reuse the production ledger or browser profile. This is separate from
 any Release signature or authenticated ChatGPT acceptance gate.

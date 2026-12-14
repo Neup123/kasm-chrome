@@ -64,6 +64,7 @@ signing-only secrets and never enter runtime images or the extension.
 | Extension connection | initializing, connecting, connected, waiting, blocked, stopped | initializing→connecting/blocked/stopped; connecting→connected/waiting/stopped; connected→waiting/stopped; waiting→connecting/stopped | transition | blocked/stopped are terminal; waiting schedules one capped jittered retry |
 | Driver connection | disconnected, handshaking, ready | disconnected→handshaking; handshaking→ready; either active state→disconnected | transitionBridge | disconnect fails pending requests; duplicate peer refused |
 | Command | pending, succeeded, failed, timed_out | pending→succeeded/failed/timed_out | finish helper | all final states clear timer and remove pending; accepted IDs remain reserved |
+| Ledger provisioning | empty, marker reserved, valid, refused | empty + opt-in → marker reserved → valid; valid → valid on restart; any missing/corrupt/foreign state → refused | `openStartupLedger` / exclusive marker and DB creation | refused never overwrites; valid reopens; loss of whole volume is refused with opt-in off |
 | Acceptance ledger | absent, accepted | absent→accepted before WS dispatch | SQLite reserve() transaction | accepted is terminal for ID reuse, not a command result; failure latches dispatch closed |
 
 ## Delivery sequence
@@ -190,7 +191,8 @@ acceptance timestamp and internal row number. Reservation is append-only:
 absent → accepted, with a unique constraint, synchronous EXTRA rollback journal
 and transactional commit. Accepted means the ID cannot be dispatched again,
 not that the browser action succeeded. Missing, invalid, or uncertain storage
-fails closed; no memory fallback or automatic initialization on startup.
+fails closed; no memory fallback or automatic repair. First-start initialization
+is allowed only in an empty dedicated mounted volume with explicit opt-in.
 The lifetime cap is 1,000,000 IDs (including reads); no automatic expiry or
 pruning. Full ledger returns 429 BUSY. Never delete or recreate a ledger to clear
 capacity or recover a failure. A new ID for the same action is not deduplicated.
