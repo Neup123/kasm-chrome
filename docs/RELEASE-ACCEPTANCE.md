@@ -72,7 +72,8 @@ outside-origin, same-URL reload during capture, target removal and oversized
 reply rejection. Other-tab switching must not retarget explicit capture.
 Do not store private page pixels or credentials in Git; use a sanitized
 synthetic fixture for durable image evidence. The existing disposable ESR
-smoke asserts explicit inactive A and active B flags, checks actual native
+smoke reads both target activation flags, requires at least one inactive
+fixture tab, and checks actual native
 JPEGs and unchanged activation before and after each isolated driver/browser
 restart, and uploads only the six synthetic fixture images for independent
 visual inspection. The internal-only network and synthetic test profile are
