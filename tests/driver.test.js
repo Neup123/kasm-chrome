@@ -113,6 +113,7 @@ test('agent API requires its key, rejects browser origins, sends no CORS headers
   const status = await api(h, '/status');
   assert.equal(status.status, 200);
   assert.equal(status.body.result.bridge.state, 'disconnected');
+  assert.deepEqual(status.body.result.ledger, {state:'available',used:0,capacity:1_000_000});
   assert.equal((await api(h, '/status?token=' + WS_TOKEN)).status, 400);
   const health = await fetch(h.base + '/healthz');
   assert.deepEqual(await health.json(), { ok: true });
@@ -296,6 +297,9 @@ test('HTTP body and concurrent work limits reject without dispatching excess wor
   const second = await post(h, { id: 'capacity-two', cmd: 'containers.list' });
   assert.equal(second.status, 429);
   assert.equal(second.body.error.code, 'BUSY');
+  assert.deepEqual((await api(h,'/status')).body.result.ledger,{state:'full',used:1,capacity:1});
+  assert.equal((await fetch(h.base+'/healthz')).status,503);
+  assert.equal((await post(h,{id:'capacity-one',cmd:'containers.list'})).status,409);
   ws.send(JSON.stringify({ id: 'capacity-one', ok: true, result: [] }));
   assert.equal((await first).status, 200);
   const chunked = await new Promise((resolve, reject) => {
@@ -480,6 +484,8 @@ test('ledger write failure latches command dispatch and health closed; no memory
   fault.exec('DROP TRIGGER force_write_failure');
   assert.equal((await post(h, { ...request, id: 'still-blocked' })).body.error.code, 'LEDGER_UNAVAILABLE');
   assert.equal((await fetch(h.base + '/healthz')).status, 503);
+  assert.deepEqual((await api(h,'/status')).body.result.ledger,{state:'unavailable',used:null,capacity:1_000_000});
+  assert.equal(h.logs.filter(x=>x.event==='ledger_unavailable').length,1);
   assert.deepEqual(seen, []);
 });
 
@@ -512,4 +518,34 @@ test('append-only capacity survives reopen and corrupt or empty existing ledger 
     assert.equal(fs.existsSync(file), false);
     assert.throws(() => openAcceptanceLedger(path.join(dir, 'missing', 'db')), /could not be opened safely/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ledger diagnostics are authenticated, non-consuming and latch closed on a read fault', async t => {
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-status-'));
+  const ledgerPath = path.join(dir,'acceptance.sqlite');
+  require('../driver/acceptance-ledger.js').initializeAcceptanceLedger(ledgerPath);
+  const h = await harness(t,{ledgerPath,settings:{maxReplayEntries:3}});
+  const ws = await browser(h);
+  const diagnostic=async()=> (await api(h,'/status')).body.result.ledger;
+  assert.deepEqual(await diagnostic(),{state:'available',used:0,capacity:3});
+  await roundTrip(h,ws,{id:'one-status-test',cmd:'containers.list'},[]);
+  for(let i=0;i<3;i++){
+    assert.deepEqual(await diagnostic(),{state:'available',used:1,capacity:3});
+    assert.equal((await fetch(h.base+'/healthz')).status,200);
+  }
+  assert.equal((await api(h,'/status',{key:null})).status,401);
+  assert.equal(JSON.stringify(await diagnostic()).includes('one-status-test'),false);
+  const fault=new DatabaseSync(ledgerPath);
+  t.after(()=>{fault.close();fs.rmSync(dir,{recursive:true,force:true});});
+  fault.exec('ALTER TABLE accepted RENAME TO unavailable_for_test');
+  assert.deepEqual(await diagnostic(),{state:'unavailable',used:null,capacity:3});
+  fault.exec('ALTER TABLE unavailable_for_test RENAME TO accepted');
+  const frames=[];
+  ws.on('message',raw=>frames.push(JSON.parse(raw.toString()).id));
+  assert.equal((await post(h,{id:'no-dispatch',cmd:'containers.list'})).body.error.code,'LEDGER_UNAVAILABLE');
+  assert.deepEqual(await diagnostic(),{state:'unavailable',used:null,capacity:3});
+  assert.equal((await fetch(h.base+'/healthz')).status,503);
+  assert.equal(h.logs.filter(x=>x.event==='ledger_unavailable').length,1);
+  assert.deepEqual(frames,[]);
 });

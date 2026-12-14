@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {COMMANDS,FIELDS,LIMITS,COLORS,ICONS,PROBES,EFFORTS,MODES,SCREENSHOT_SCALES,KEY_PATTERN,SERVICE_PATTERN} = require('../extension/protocol');
+const { LEDGER_STATE } = require('../driver/acceptance-ledger');
 const properties = {
   id:{type:'string',maxLength:LIMITS.maxIdLength,pattern:'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',description:'Unique request ID; generated when omitted. Accepted IDs are durably reserved before dispatch and never automatically expired. Use a caller-generated ID for mutations; inspect ambiguous outcomes, never retry under another ID.'},
   container:{type:'string',minLength:1,maxLength:LIMITS.maxContainerLength,description:'Exact, unambiguous Firefox contextual-identity name.'},
@@ -40,7 +41,7 @@ const reply={description:'Command result or structured error. A timeout/disconne
 const spec={openapi:'3.1.0',info:{title:'Kasm Firefox Agent Driver',version:'0.1.0',description:'Server-to-server API for named Firefox containers. WebSocket, fixtures and health endpoints are private and are not part of this routed API. All commands require a separate API key. Browser Origin headers are refused.'},
   servers:[{url:'/agent-driver/v1'}],security:[{DriverKey:[]}],
   components:{securitySchemes:{DriverKey:{type:'apiKey',in:'header',name:'X-API-Key'}},schemas:{Command:{oneOf:schemas}}},
-  paths:{'/status':{get:{summary:'Check extension readiness',responses:{200:{description:'Authenticated bridge state and extension version'},401:{description:'Invalid or missing API key'}}}},
+  paths:{'/status':{get:{summary:'Read driver readiness diagnostics',responses:{200:{"description":"Authenticated bridge state, extension version, pending count and ledger capacity. HTTP 200 means diagnostics were read, not command readiness.","content":{"application/json":{"schema":{"type":"object","required":["ok","result"],"properties":{"ok":{"const":true},"result":{"type":"object","required":["protocolVersion","bridge","pendingCommands","ledger"],"properties":{"protocolVersion":{"type":"integer"},"bridge":{"type":"object","required":["state","extensionVersion"],"properties":{"state":{"type":"string"},"extensionVersion":{"type":["string","null"]}}},"pendingCommands":{"type":"integer","minimum":0},"ledger":{"type":"object","required":["state","used","capacity"],"properties":{"state":{"enum":Object.values(LEDGER_STATE)},"used":{"type":["integer","null"],"minimum":0,"description":"Highest reserved sequence (null if unavailable); includes reads."},"capacity":{"type":"integer","minimum":1}}}}}}}}}},401:{description:'Invalid or missing API key'}}}},
   '/commands':{post:{summary:'Execute one browser command',requestBody:{required:true,content:{'application/json':{schema:{$ref:'#/components/schemas/Command'},example:{id:'ensure-1',cmd:'containers.ensure',container:'ChatGPT 1',color:'blue',icon:'fingerprint'}}}},responses:Object.fromEntries([200,400,401,403,409,413,415,422,429,502,503,504].map(n=>[n,reply]))}},
   '/openapi.json':{get:{summary:'Read this API definition',responses:{200:{description:'OpenAPI 3.1 document'}}}}}};
 const target=path.join(__dirname,'..','docs','openapi.json');

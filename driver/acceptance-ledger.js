@@ -9,6 +9,8 @@ const fs = require('node:fs');
 const DEFAULT_LEDGER_PATH = '/var/lib/kasm-driver/acceptance.sqlite';
 const DEFAULT_CAPACITY = 1_000_000;
 const ACCEPTANCE = Object.freeze({ ACCEPTED: 'accepted', DUPLICATE: 'duplicate', FULL: 'full' });
+// Operational state is derived, not persisted as a second state machine.
+const LEDGER_STATE = Object.freeze({ AVAILABLE: 'available', FULL: 'full', UNAVAILABLE: 'unavailable' });
 
 function configure(db, memory = false) {
   db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;');
@@ -54,18 +56,24 @@ function openAcceptanceLedger(filename, capacity = DEFAULT_CAPACITY) {
     if (filename !== ':memory:') fs.chmodSync(filename, 0o600);
     const lookup = db.prepare('SELECT 1 AS found FROM accepted WHERE digest=?');
     const size = db.prepare('SELECT COALESCE(MAX(seq),0) AS size FROM accepted');
+    const used = () => size.get().size;
+    const atCapacity = count => count >= capacity;
     const insert = db.prepare('INSERT INTO accepted(digest,accepted_at) VALUES (?,?)');
     const digest = id => createHash('sha256').update(id).digest('hex');
     let closed = false;
     return {
       has(id) { return Boolean(lookup.get(digest(id))); },
+      snapshot() {
+        const count = used();
+        return { state: atCapacity(count) ? LEDGER_STATE.FULL : LEDGER_STATE.AVAILABLE, used: count, capacity };
+      },
       reserve(id) {
         const key = digest(id);
         db.exec('BEGIN IMMEDIATE');
         try {
           let result;
           if (lookup.get(key)) result = ACCEPTANCE.DUPLICATE;
-          else if (size.get().size >= capacity) result = ACCEPTANCE.FULL;
+          else if (atCapacity(used())) result = ACCEPTANCE.FULL;
           else {
             if (insert.run(key, Date.now()).changes !== 1) throw new Error('Ledger insert failed');
             result = ACCEPTANCE.ACCEPTED;
@@ -97,4 +105,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { openAcceptanceLedger, initializeAcceptanceLedger, ACCEPTANCE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH };
+module.exports = { openAcceptanceLedger, initializeAcceptanceLedger, ACCEPTANCE, LEDGER_STATE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH };

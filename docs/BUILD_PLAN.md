@@ -199,3 +199,21 @@ stale-restored/deleted ledger, storage loss, multiple hosts or actual external
 outcomes. On 409 DUPLICATE_ID or an ambiguous timeout/disconnect, inspect actual
 state rather than replaying under another ID. On 503 LEDGER_UNAVAILABLE stop
 new work and investigate the existing volume; a restart alone is not repair.
+
+## Driver readiness diagnostics and client correlation
+
+Authenticated GET `/status` exposes `result.ledger` with `state`, `used` and
+`capacity`. `available` and `full` are derived from the same SQLite sequence
+and cap used by reservation; `unavailable` is latched on a failed storage
+read/write and reports `used: null`. The latch has one writer and is terminal
+for that process. `/healthz` returns 503 for full or unavailable storage; no
+browser state, IDs, digests, paths or secret material are exposed there. Status
+reads and rejected duplicates do not reserve IDs. HTTP 200 from `/status`
+means diagnostics were returned, not that commands are safe to dispatch.
+Keep the existing volume and investigate unavailable storage; full capacity
+requires an explicit retention/upgrade decision, not ledger deletion. The
+CLI generates and prints an ID before sending when omitted, preserves supplied
+IDs, verifies successful command-response correlation, and warns that a
+transport failure or invalid response may have an unknown outcome. It never
+retries or forwards a key to a redirect. Status reports diagnostics with a
+successful query exit code independently of command readiness.

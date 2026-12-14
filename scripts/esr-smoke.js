@@ -117,14 +117,23 @@ async function main(){
       await read(a.name,tabs.tabId,'Shutdown marker: set; writes: 1');
       await read(b.name,tabsB.tabId,'Shutdown marker: unset; writes: 0');
       await command('tabs.type',{container:a.name,tabId:tabs.tabId,selector:'#composer',text:'ESR planned shutdown fixture',clear:true});
+      const beforeReplay=(await request('/status')).body.result.ledger;
+      assert.equal(beforeReplay.state,'available');
+      assert.ok(beforeReplay.used>2 && beforeReplay.used<beforeReplay.capacity);
       for(const replay of [{id:'ci-durable-read',cmd:'containers.list'},{id:'ci-durable-mutation',cmd:'tabs.click',container:a.name,tabId:tabs.tabId,selector:'#send'}]){
         const denied=await request('/commands',replay);
         assert.equal(denied.status,409);
         assert.equal(denied.body.error?.code,'DUPLICATE_ID');
       }
+      assert.deepEqual((await request('/status')).body.result.ledger,beforeReplay,'Rejected IDs and status must not consume capacity');
       await read(a.name,tabs.tabId,'Shutdown marker: set; writes: 1');
       await read(b.name,tabsB.tabId,'Shutdown marker: unset; writes: 0');
       console.log('PASS: durable ID replay rejected after both services recreated; A writes=1 B writes=0');
+      const afterReadback=(await request('/status')).body.result.ledger;
+      assert.equal(afterReadback.state,'available');
+      assert.ok(afterReadback.used>=beforeReplay.used+2);
+      assert.deepEqual((await request('/status')).body.result.ledger,afterReadback);
+      console.log('PASS: authenticated ledger capacity diagnostics after dual recreation; used='+afterReadback.used+' capacity='+afterReadback.capacity);
       console.log('PASS: orderly shutdown preserved fresh storage marker without reseed');
       await captureFixturePair(a,tabs,b,tabsB,'planned-shutdown');
       return;

@@ -27,12 +27,15 @@ replies or the command fails/times out.
 
 | Method | Path | Result |
 | --- | --- | --- |
-| `GET` | `/agent-driver/v1/status` | Bridge state/version and pending command count |
+| `GET` | `/agent-driver/v1/status` | Bridge state/version, pending count and aggregate ledger availability/capacity |
 | `POST` | `/agent-driver/v1/commands` | Direct command object; optional `id` and `timeoutMs` |
 | `GET` | `/agent-driver/v1/openapi.json` | Authenticated OpenAPI definition |
 
-`/healthz` is an internal container liveness endpoint; it intentionally does
-not report browser state. It is not mapped by the public API router.
+`/healthz` is an internal driver-storage health endpoint. It returns 503 when
+ledger capacity is exhausted or storage is unavailable; browser connectivity
+is independent. It is not mapped by the public API router. Authenticated
+`/status` stays HTTP 200 for successful diagnostic reads even if commands are
+blocked; inspect `result.bridge.state` and `result.ledger.state` separately.
 
 The POST body uses the shared `extension/protocol.js` contract. If `id` is
 omitted the service generates a UUID. `timeoutMs` defaults to 15000 and accepts

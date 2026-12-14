@@ -7,7 +7,7 @@ const path = require('node:path');
 const { WebSocketServer, WebSocket } = require('ws');
 const { validateCommand, LIMITS, PROTOCOL_VERSION } = require('../extension/protocol.js');
 const { validateConfig, secretEquals, loadConfig } = require('./config.js');
-const { openAcceptanceLedger, ACCEPTANCE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH } = require('./acceptance-ledger.js');
+const { openAcceptanceLedger, ACCEPTANCE, LEDGER_STATE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH } = require('./acceptance-ledger.js');
 
 const API_PREFIX = '/agent-driver/v1';
 const BRIDGE = Object.freeze({ DISCONNECTED: 'disconnected', HANDSHAKING: 'handshaking', READY: 'ready' });
@@ -131,10 +131,24 @@ function createDriver(input) {
     return true;
   }
 
+  function latchLedgerFailure() {
+    // Single writer: healthy -> failed, terminal until explicit restart.
+    if (!ledgerFailed) {
+      ledgerFailed = true;
+      safeLog({ event: 'ledger_unavailable' });
+    }
+  }
+
+  function ledgerStatus() {
+    if (!ledgerFailed) {
+      try { return ledger.snapshot(); }
+      catch { latchLedgerFailure(); }
+    }
+    return { state: LEDGER_STATE.UNAVAILABLE, used: null, capacity: settings.maxReplayEntries };
+  }
+
   function ledgerUnavailable(id, res) {
-    // Latch closed on uncertain storage failure. Never fall back to memory.
-    ledgerFailed = true;
-    safeLog({ event: 'ledger_unavailable' });
+    latchLedgerFailure();
     return json(res, 503, errorReply(id, 'LEDGER_UNAVAILABLE',
       'Command acceptance storage is unavailable. No new command was dispatched; inspect storage before restarting.'));
   }
@@ -285,7 +299,10 @@ function createDriver(input) {
     if (req.url.split('?')[0] !== url.pathname) {
       return json(res, 400, errorReply(null, 'BAD_REQUEST', 'Invalid request path.'));
     }
-    if (url.pathname === '/healthz' && req.method === 'GET') return json(res, ledgerFailed ? 503 : 200, { ok: !ledgerFailed });
+    if (url.pathname === '/healthz' && req.method === 'GET') {
+      const ok = ledgerStatus().state === LEDGER_STATE.AVAILABLE;
+      return json(res, ok ? 200 : 503, { ok });
+    }
     if (url.pathname.startsWith('/fixtures/')) return serveFixture(req, res, url, fixtureHosts);
     if (url.pathname !== API_PREFIX && !url.pathname.startsWith(API_PREFIX + '/')) {
       return json(res, 404, errorReply(null, 'NOT_FOUND', 'Unknown endpoint.'));
@@ -295,7 +312,7 @@ function createDriver(input) {
     if (url.search) return json(res, 400, errorReply(null, 'QUERY_FORBIDDEN', 'API endpoints do not accept query strings.'));
     if (url.pathname === API_PREFIX + '/status' && req.method === 'GET') {
       return json(res, 200, { ok: true, result: { protocolVersion: PROTOCOL_VERSION,
-        bridge: { state: bridgeState, extensionVersion: peerVersion }, pendingCommands: pending.size } });
+        bridge: { state: bridgeState, extensionVersion: peerVersion }, pendingCommands: pending.size, ledger: ledgerStatus() } });
     }
     if (url.pathname === API_PREFIX + '/commands' && req.method === 'POST') return dispatch(req, res);
     if (url.pathname === API_PREFIX + '/openapi.json' && req.method === 'GET') return json(res, 200, require('../docs/openapi.json'));

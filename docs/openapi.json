@@ -877,10 +877,91 @@
   "paths": {
     "/status": {
       "get": {
-        "summary": "Check extension readiness",
+        "summary": "Read driver readiness diagnostics",
         "responses": {
           "200": {
-            "description": "Authenticated bridge state and extension version"
+            "description": "Authenticated bridge state, extension version, pending count and ledger capacity. HTTP 200 means diagnostics were read, not command readiness.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "result"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "result": {
+                      "type": "object",
+                      "required": [
+                        "protocolVersion",
+                        "bridge",
+                        "pendingCommands",
+                        "ledger"
+                      ],
+                      "properties": {
+                        "protocolVersion": {
+                          "type": "integer"
+                        },
+                        "bridge": {
+                          "type": "object",
+                          "required": [
+                            "state",
+                            "extensionVersion"
+                          ],
+                          "properties": {
+                            "state": {
+                              "type": "string"
+                            },
+                            "extensionVersion": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          }
+                        },
+                        "pendingCommands": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "ledger": {
+                          "type": "object",
+                          "required": [
+                            "state",
+                            "used",
+                            "capacity"
+                          ],
+                          "properties": {
+                            "state": {
+                              "enum": [
+                                "available",
+                                "full",
+                                "unavailable"
+                              ]
+                            },
+                            "used": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "minimum": 0,
+                              "description": "Highest reserved sequence (null if unavailable); includes reads."
+                            },
+                            "capacity": {
+                              "type": "integer",
+                              "minimum": 1
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "description": "Invalid or missing API key"
