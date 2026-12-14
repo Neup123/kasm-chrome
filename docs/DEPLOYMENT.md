@@ -131,6 +131,7 @@ command that prints resolved secrets into a recorded console.
 | `AMO_JWT_SECRET` | Signing-only secret | AMO Signing API secret; never needed at runtime. |
 | `DRIVER_IMAGE_TAG` | Nonsecret | Unique immutable release tag, preferably the reviewed commit SHA. Never reuse a previous release's tag. |
 | `KASM_PROFILE_VOLUME` | Nonsecret | Exact existing Docker volume mounted at `/home/kasm-user`; inspect it, never guess it. |
+| `KASM_DRIVER_LEDGER_VOLUME` | Nonsecret | Separate external volume for the driver ledger, explicitly provisioned and initialized once. Must not be the browser profile volume. |
 | `KASM_DOCKER_NETWORK` | Nonsecret | Exact existing network shared by the browser and the Traefik proxy; inspect it first. |
 | `DRIVER_PUBLIC_HOST` | Nonsecret | Existing browser hostname only, with no scheme, path or port. |
 | `TRAEFIK_HTTPS_ENTRYPOINT` | Nonsecret | Copy the current HTTPS entrypoint name. |
@@ -415,3 +416,53 @@ Firefox 160.0.1 writes containers.json version 8; ESR 153.9.0 accepts version 6 
 ## Explicit planned ESR shutdown
 
 Recent Firefox storage writes can be lost when a container is stopped abruptly. For a planned stop, quiesce all API clients and browser users, then run `bash scripts/planned-stop-esr.sh FULL_FIREFOX_CONTAINER_ID` on the authorized Docker host (obtain the full ID from the intended Compose project's Firefox service, and verify it before running). It checks the exact running container, invokes the installed local hook as UID 1000, and stops only that same container after verifying normal window close, exit code zero and absence of the selected Firefox parent. A hold in a private per-launch receipt directory prevents the Kasm foreground loop from immediately relaunching the browser. The foreground loop writes the exit receipt and the hook writes the hold: running → hold reserved → normal close requested → verified exit; any refusal or timeout after reservation leaves the hold and requires operator reconciliation. The host command never stops on a failed or missing receipt or changed container boot. Do not retry blindly, remove a hold while Firefox is exiting, close consent dialogs, or force a kill. Do not run with concurrent deploy/restart/launch operations. No automatic Coolify or Compose pre_stop wiring, privileged browser remote debugging, or public shutdown endpoint is added. Normal direct stops or crashes are not covered. The disposable acceptance fixture checks the same explicit production-shaped profile, refusal of a duplicate hold, a newly written marker, verified normal exit, and independent bare-URL readback after recreation in the original container IDs. Real ChatGPT login expiry and power loss are excluded. This adapts the already tested hooks from PR #74/#75 and explicit orchestrator from #76 rather than adding a second shutdown mechanism.
+
+## Durable command acceptance
+
+The driver reserves each accepted request ID in a private SQLite database before
+sending any browser command. The only persisted fields are a SHA-256 ID digest,
+acceptance timestamp and internal row number. Reservation is append-only:
+absent → accepted, with a unique constraint, synchronous EXTRA rollback journal
+and transactional commit. Accepted means the ID cannot be dispatched again,
+not that the browser action succeeded. Missing, invalid, or uncertain storage
+fails closed; no memory fallback or automatic initialization on startup.
+The lifetime cap is 1,000,000 IDs (including reads); no automatic expiry or
+pruning. Full ledger returns 429 BUSY. Never delete or recreate a ledger to clear
+capacity or recover a failure. A new ID for the same action is not deduplicated.
+No guarantee for previously accepted IDs from the old in-memory driver,
+stale-restored/deleted ledger, storage loss, multiple hosts or actual external
+outcomes. On 409 DUPLICATE_ID or an ambiguous timeout/disconnect, inspect actual
+state rather than replaying under another ID. On 503 LEDGER_UNAVAILABLE stop
+new work and investigate the existing volume; a restart alone is not repair.
+
+### One-time ledger provisioning (new acceptance stream only)
+
+On the authorized Docker host, first confirm the new external volume name is
+unused and distinct from the existing browser profile, then create it. Set
+`KASM_DRIVER_LEDGER_VOLUME` to that exact nonsecret name. With the reviewed
+Compose file and its existing secure settings, build the driver and initialize
+only the new volume (no browser/profile mount and no secret values printed):
+
+```bash
+docker volume create "$KASM_DRIVER_LEDGER_VOLUME"
+docker compose -f docker-compose.esr.yml build driver
+docker compose -f docker-compose.esr.yml run --rm --no-deps driver node driver/acceptance-ledger.js --initialize
+```
+
+The initializer creates a mode-0600 file exclusively as UID 1000, and refuses
+an existing file. Never repeat initialization against a lost or uncertain
+ledger. Verify mount identity and preserve it across all driver replacements;
+quiesce clients at cutover and reconcile ambiguous commands accepted before
+upgrade. Both production Compose recipes mount the same separate external
+volume. Disposable ESR and Release acceptance recipes use their own named
+ledger; initialize their new project-scoped volume with the analogous Compose
+command before starting. The former signed preparation workflow initializes
+its own CI-only ledger, not the live one. No route, browser volume, policy or
+credential changes are required. Back up the ledger consistently; restoring an
+old snapshot can reallow already accepted IDs and requires explicit operator
+reconciliation. The native ESR test recreates both services after a verified
+planned browser exit, with the original profile and ledger volumes, rejects
+replayed read/mutation IDs and checks the synthetic mutation counter once.
+Node HTTP/WS tests independently inspect the committed SQLite row before
+SIGKILL and prove no replay frames, write-failure latch and capacity refusal.
+These are not live ChatGPT actions or a power-loss guarantee.

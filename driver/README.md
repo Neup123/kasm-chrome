@@ -91,10 +91,12 @@ it to exactly one of `succeeded`, `failed`, `timed_out`, clears its timer,
 removes it from pending work, logs metadata, and completes the HTTP response.
 `TERMINAL_COMMANDS` is the single definition of final command states.
 
-Accepted request IDs are retained for 15 minutes, up to 10000 entries. Capacity
-exhaustion rejects new work instead of evicting replay protection. The memory
-is reset on service restart. Use fresh IDs for genuinely new actions and never
-automatically retry a mutation after a lost connection or timeout. Such a
+Accepted request IDs are durably reserved before dispatch, up to 1,000,000
+lifetime entries in the private SQLite ledger. Capacity exhaustion rejects
+new work instead of evicting replay protection. With the same ledger, restarts
+cannot accept those IDs again. A receipt is not a successful outcome. Use
+fresh IDs only for genuinely new actions and never automatically retry a
+mutation after a lost connection or timeout. Such a
 command **may already have run**. Late responses are discarded; reconnection
 never replays pending or completed commands. Deadlines prevent new execution
 after expiration but cannot undo a DOM action that already started.

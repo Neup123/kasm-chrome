@@ -8,12 +8,13 @@ network="$prefix-net"
 driver="$prefix-driver"
 browser="$prefix-firefox"
 volume="$prefix-profile"
+ledger="$prefix-ledger"
 donor="$prefix-donor"
 donor_home="$prefix-donor-home"
 tmp=$(mktemp -d)
 cleanup() {
   docker rm -f "$browser" "$driver" >/dev/null 2>&1 || true
-  docker volume rm "$volume" "$donor" "$donor_home" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$donor" "$donor_home" "$ledger" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   sudo rm -rf "$tmp"
 }
@@ -39,6 +40,8 @@ sudo chmod 0400 "$tmp/key" "$tmp/managed"
 chmod 0600 "$tmp/browser.env"
 docker network create --internal "$network"
 docker volume create "$volume"
+docker volume create "$ledger"
+docker run --rm --network none --mount "type=volume,src=$ledger,dst=/var/lib/kasm-driver" "$prefix-driver" node driver/acceptance-ledger.js --initialize
 # Seed a compatible disposable donor profile via the isolated recipe.
 # The separate signed Release smoke keeps its original explicit test profile.
 profile_mount=/esr-profile
@@ -54,10 +57,14 @@ fi
 docker run --rm --network none --user root --entrypoint /bin/sh \
   --mount "type=volume,src=$seed_volume,dst=/esr-profile" "$prefix-firefox" \
   -c 'chown 1000:1000 /esr-profile && chmod 0700 /esr-profile'
-docker run -d --name "$driver" --network "$network" --network-alias driver \
+start_driver() {
+  docker run -d --name "$driver" --network "$network" --network-alias driver \
+  --mount "type=volume,src=$ledger,dst=/var/lib/kasm-driver" \
   --mount "type=bind,src=$tmp/key,dst=/run/secrets/driver_api_key,readonly" \
   --mount "type=bind,src=$tmp/managed,dst=/run/secrets/driver_managed_storage,readonly" \
   "$prefix-driver"
+}
+start_driver
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --env-file "$tmp/browser.env" "${profile_args[@]}" "${seed_home_args[@]}" --mount "type=volume,src=$seed_volume,dst=$profile_mount" \
   --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
@@ -285,6 +292,22 @@ grep -q '^SHUTDOWN VERIFIED {' "$tmp/planned-shutdown"
 grep -q '^PLANNED STOP VERIFIED ' "$tmp/planned-shutdown"
 test "$(docker inspect --format '{{.State.Running}}' "$browser_id")" = false
 docker rm "$browser"
+# Both processes stop before either replacement starts. Save only synthetic
+# test harness metadata/screenshots, not browser credentials or state.
+old_driver=$(docker inspect --format '{{.Id}}' "$driver")
+docker cp "$driver:/tmp/esr-smoke-identities.json" "$tmp/identities"
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  mkdir -p "$RUNNER_TEMP/kasm-esr-fixture-images"
+  docker cp "$driver:/tmp/esr-smoke-fixture-images/." "$RUNNER_TEMP/kasm-esr-fixture-images/"
+fi
+docker stop "$driver"
+test "$(docker inspect --format '{{.State.Running}}' "$driver")" = false
+docker rm "$driver"
+start_driver
+test "$(docker inspect --format '{{.Id}}' "$driver")" != "$old_driver"
+test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/kasm-driver"}}{{.Name}}{{end}}{{end}}' "$driver")" = "$ledger"
+docker exec -i "$driver" sh -c 'cat >/tmp/esr-smoke-identities.json' < "$tmp/identities"
+echo 'PASS: both services stopped, driver recreated with original acceptance ledger volume'
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" \

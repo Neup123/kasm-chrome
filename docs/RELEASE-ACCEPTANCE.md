@@ -80,3 +80,10 @@ visual inspection. The internal-only network and synthetic test profile are
 separate from any real ChatGPT account. No runtime image logging or storage
 is added. These checks are not signed deployment or authenticated ChatGPT
 acceptance. AMO and live driver gates remain separate.
+
+## Driver ledger prerequisite
+
+The driver requires an initialized project-scoped private ledger before first
+startup; see [Deployment](DEPLOYMENT.md#one-time-ledger-provisioning-new-acceptance-stream-only).
+Do not reuse the production ledger or browser profile. This is separate from
+any Release signature or authenticated ChatGPT acceptance gate.

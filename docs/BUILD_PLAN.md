@@ -63,7 +63,8 @@ signing-only secrets and never enter runtime images or the extension.
 | --- | --- | --- | --- | --- |
 | Extension connection | initializing, connecting, connected, waiting, blocked, stopped | initializing→connecting/blocked/stopped; connecting→connected/waiting/stopped; connected→waiting/stopped; waiting→connecting/stopped | transition | blocked/stopped are terminal; waiting schedules one capped jittered retry |
 | Driver connection | disconnected, handshaking, ready | disconnected→handshaking; handshaking→ready; either active state→disconnected | transitionBridge | disconnect fails pending requests; duplicate peer refused |
-| Command | pending, succeeded, failed, timed_out | pending→succeeded/failed/timed_out | finish helper | all final states clear timer and remove pending; completed IDs retained briefly to prevent replay |
+| Command | pending, succeeded, failed, timed_out | pending→succeeded/failed/timed_out | finish helper | all final states clear timer and remove pending; accepted IDs remain reserved |
+| Acceptance ledger | absent, accepted | absent→accepted before WS dispatch | SQLite reserve() transaction | accepted is terminal for ID reuse, not a command result; failure latches dispatch closed |
 
 ## Delivery sequence
 
@@ -180,3 +181,21 @@ Firefox 160.0.1 writes containers.json version 8; ESR 153.9.0 accepts version 6 
 ## Explicit planned ESR shutdown
 
 Recent Firefox storage writes can be lost when a container is stopped abruptly. For a planned stop, quiesce all API clients and browser users, then run `bash scripts/planned-stop-esr.sh FULL_FIREFOX_CONTAINER_ID` on the authorized Docker host (obtain the full ID from the intended Compose project's Firefox service, and verify it before running). It checks the exact running container, invokes the installed local hook as UID 1000, and stops only that same container after verifying normal window close, exit code zero and absence of the selected Firefox parent. A hold in a private per-launch receipt directory prevents the Kasm foreground loop from immediately relaunching the browser. The foreground loop writes the exit receipt and the hook writes the hold: running → hold reserved → normal close requested → verified exit; any refusal or timeout after reservation leaves the hold and requires operator reconciliation. The host command never stops on a failed or missing receipt or changed container boot. Do not retry blindly, remove a hold while Firefox is exiting, close consent dialogs, or force a kill. Do not run with concurrent deploy/restart/launch operations. No automatic Coolify or Compose pre_stop wiring, privileged browser remote debugging, or public shutdown endpoint is added. Normal direct stops or crashes are not covered. The disposable acceptance fixture checks the same explicit production-shaped profile, refusal of a duplicate hold, a newly written marker, verified normal exit, and independent bare-URL readback after recreation in the original container IDs. Real ChatGPT login expiry and power loss are excluded. This adapts the already tested hooks from PR #74/#75 and explicit orchestrator from #76 rather than adding a second shutdown mechanism.
+
+## Durable command acceptance
+
+The driver reserves each accepted request ID in a private SQLite database before
+sending any browser command. The only persisted fields are a SHA-256 ID digest,
+acceptance timestamp and internal row number. Reservation is append-only:
+absent → accepted, with a unique constraint, synchronous EXTRA rollback journal
+and transactional commit. Accepted means the ID cannot be dispatched again,
+not that the browser action succeeded. Missing, invalid, or uncertain storage
+fails closed; no memory fallback or automatic initialization on startup.
+The lifetime cap is 1,000,000 IDs (including reads); no automatic expiry or
+pruning. Full ledger returns 429 BUSY. Never delete or recreate a ledger to clear
+capacity or recover a failure. A new ID for the same action is not deduplicated.
+No guarantee for previously accepted IDs from the old in-memory driver,
+stale-restored/deleted ledger, storage loss, multiple hosts or actual external
+outcomes. On 409 DUPLICATE_ID or an ambiguous timeout/disconnect, inspect actual
+state rather than replaying under another ID. On 503 LEDGER_UNAVAILABLE stop
+new work and investigate the existing volume; a restart alone is not repair.

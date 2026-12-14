@@ -49,6 +49,8 @@ services:
       DRIVER_API_KEY_FILE: /run/secrets/driver_api_key
     expose:
       - "8080"
+    volumes:
+      - driver-ledger:/var/lib/kasm-driver
     secrets:
       - source: driver_managed_storage
         target: driver_managed_storage
@@ -86,6 +88,9 @@ volumes:
   kasm-profile:
     external: true
     name: ${KASM_PROFILE_VOLUME}
+  driver-ledger:
+    external: true
+    name: ${KASM_DRIVER_LEDGER_VOLUME}
 
 networks:
   kasm-existing:

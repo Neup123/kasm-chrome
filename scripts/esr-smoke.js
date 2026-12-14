@@ -107,14 +107,24 @@ async function main(){
       await read(a.name,tabs.tabId,'Shutdown marker: unset');
       await read(b.name,tabsB.tabId,'Shutdown marker: unset');
       await command('tabs.type',{container:a.name,tabId:tabs.tabId,selector:'#composer',text:'ESR planned shutdown fixture',clear:true});
-      await command('tabs.click',{container:a.name,tabId:tabs.tabId,selector:'#send'});
-      await read(a.name,tabs.tabId,'Shutdown marker: set');
+      assert.equal((await request('/commands',{id:'ci-durable-read',cmd:'containers.list'})).status,200);
+      await command('tabs.click',{id:'ci-durable-mutation',container:a.name,tabId:tabs.tabId,selector:'#send'});
+      await read(a.name,tabs.tabId,'Shutdown marker: set; writes: 1');
       console.log('PASS: fresh isolated shutdown marker written at '+Date.now());
       return;
     }
     if(process.argv.includes('--after-planned-shutdown')){
-      await read(a.name,tabs.tabId,'Shutdown marker: set');
-      await read(b.name,tabsB.tabId,'Shutdown marker: unset');
+      await read(a.name,tabs.tabId,'Shutdown marker: set; writes: 1');
+      await read(b.name,tabsB.tabId,'Shutdown marker: unset; writes: 0');
+      await command('tabs.type',{container:a.name,tabId:tabs.tabId,selector:'#composer',text:'ESR planned shutdown fixture',clear:true});
+      for(const replay of [{id:'ci-durable-read',cmd:'containers.list'},{id:'ci-durable-mutation',cmd:'tabs.click',container:a.name,tabId:tabs.tabId,selector:'#send'}]){
+        const denied=await request('/commands',replay);
+        assert.equal(denied.status,409);
+        assert.equal(denied.body.error?.code,'DUPLICATE_ID');
+      }
+      await read(a.name,tabs.tabId,'Shutdown marker: set; writes: 1');
+      await read(b.name,tabsB.tabId,'Shutdown marker: unset; writes: 0');
+      console.log('PASS: durable ID replay rejected after both services recreated; A writes=1 B writes=0');
       console.log('PASS: orderly shutdown preserved fresh storage marker without reseed');
       await captureFixturePair(a,tabs,b,tabsB,'planned-shutdown');
       return;

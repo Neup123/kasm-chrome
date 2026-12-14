@@ -40,6 +40,7 @@ class IsolatedSourceTests(unittest.TestCase):
 
     def test_reject_topology_drift(self):
         cases = {
+            "missing ledger": lambda c: c["services"]["driver"]["volumes"].remove("acceptance-ledger:/var/lib/kasm-driver"),
             "host port": lambda c: c["services"]["driver"].update(ports=["8080:8080"]),
             "bind mount": lambda c: c["services"]["firefox"]["volumes"].append("/tmp:/tmp"),
             "external volume": lambda c: c["volumes"]["acceptance-profile"].update(external=True),
@@ -109,6 +110,8 @@ class ProductionEsrSourceTests(unittest.TestCase):
             "network": lambda c: c["networks"]["kasm-existing"].update(name="other"),
             "volume": lambda c: c["volumes"]["kasm-profile"].update(name="other"),
             "secrets": lambda c: c["secrets"].pop("driver_api_key"),
+            "missing ledger mount": lambda c: c["services"]["driver"].pop("volumes"),
+            "wrong ledger": lambda c: c["volumes"]["driver-ledger"].update(name="${KASM_PROFILE_VOLUME}"),
             "driver": lambda c: c["services"]["driver"].update(image="other"),
             "build": lambda c: c["services"]["firefox"]["build"].update(dockerfile="firefox/Dockerfile"),
         }.items():

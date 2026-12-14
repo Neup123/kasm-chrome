@@ -71,6 +71,7 @@ services:
     volumes:
       - acceptance-managed:/run/managed:ro
       - acceptance-api:/run/secrets:ro
+      - acceptance-ledger:/var/lib/kasm-driver
     expose: ["8080"]
     user: "1000:1000"
     cap_drop: [ALL]
@@ -115,6 +116,7 @@ volumes:
   acceptance-profile: {}
   acceptance-managed: {}
   acceptance-api: {}
+  acceptance-ledger: {}
   acceptance-gateway-auth: {}
 networks:
   acceptance-private:

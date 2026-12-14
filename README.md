@@ -153,9 +153,11 @@ JSON
 
 A timeout or connection loss after dispatch means the action **may already
 have run**. Inspect the page before issuing another mutation. Reconnect does
-not replay requests. Accepted IDs are retained for 15 minutes in driver memory;
-restart resets that cache, so callers must not rely on it for persistent
-exactly-once delivery.
+not replay requests. Accepted IDs are durably reserved before dispatch in the
+separate driver ledger volume. Same-ID retries are refused across restarts;
+this is at-most-once acceptance, not proof of exactly-once effect. Use a unique
+caller-generated ID and inspect ambiguous outcomes before any new action.
+Provision the ledger once before deploying; see the deployment guide.
 
 ## Build, sign and deploy
 
