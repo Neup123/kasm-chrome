@@ -161,6 +161,8 @@ def validate_production_esr(root: Path) -> None:
     require('COPY firefox/select-esr-profile.py /opt/kasm-driver/select-esr-profile.py' in recipe
             and 'ARGS="$(python3 /opt/kasm-driver/select-esr-profile.py)" || exit 1' in recipe,
             "ESR startup must use the existing-profile guard")
+    require('firefox-esr --version | grep -E "153\\.[0-9.]+esr"' in recipe,
+            "ESR image must remain on the reviewed schema generation")
     require("RUN python3 verify-xpi.py companion.xpi --source extension" in recipe,
             "ESR image must verify the source-built unsigned XPI")
     require(not re.search(r"(?im)^\s*ENV\s+(?:MOZ_ALLOW_DOWNGRADE|KASM_ALLOW_DOWNGRADE)(?:\s|=)", recipe),

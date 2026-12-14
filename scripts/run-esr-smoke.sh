@@ -128,19 +128,29 @@ selected=$(docker run --rm --network none --entrypoint python3 \
     /opt/kasm-driver/select-esr-profile.py)
 test "$selected" = "-profile /home/kasm-user/$profile_rel"
 echo 'PASS: explicit copied-profile guard resolves expected path before startup'
-# Change only LastVersion on this disposable copy. Keep the donor intact.
+# Change the synthetic copy to the exact documented Release 160 container schema.
+# Keep the ESR donor intact; never use real account data.
 docker run --rm -i --network none --user 1000:1000 --entrypoint python3 \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" "$prefix-firefox" - <<'PY'
 from pathlib import Path
-import re
+import re, json
 p=Path("/home/kasm-user/.config/mozilla/firefox/kasm/compatibility.ini")
 original=p.read_text()
 updated,count=re.subn(r"(?m)^LastVersion=[^\r\n]+", "LastVersion=160.0.1_20261201000000/20261201000000", original)
 assert count==1
 p.write_text(updated)
-print("PASS: synthetic copied profile LastVersion=160.0.1 (ESR-origin data)")
+c=p.with_name("containers.json")
+data=json.loads(c.read_text())
+assert data["version"] == 6
+assert sum(i.get("name","").startswith("ESR test ") for i in data["identities"]) == 2
+data["version"]=8
+data["siteAssociations"]={}
+for i in data["identities"]:
+    i.pop("l10nId",None)
+c.write_text(json.dumps(data))
+print("PASS: synthetic LastVersion=160.0.1 and containers schema 8; existing IDs and session data untouched")
 PY
-# Negative control: native startup without opt-in must not establish a bridge.
+# Negative control: the selector must refuse the newer profile without opt-in.
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" \
@@ -151,7 +161,7 @@ docker stop --time 30 "$browser"
 docker rm "$browser"
 docker run --rm --network none --entrypoint python3 \
   --mount "type=volume,src=$volume,dst=/home/kasm-user,readonly" "$prefix-firefox" \
-  -c 'from pathlib import Path; assert "LastVersion=160.0.1_" in Path("/home/kasm-user/.config/mozilla/firefox/kasm/compatibility.ini").read_text(); print("PASS: newer-version marker unchanged without opt-in")'
+  -c 'from pathlib import Path; p=Path("/home/kasm-user/.config/mozilla/firefox/kasm"); import json; assert "LastVersion=160.0.1_" in (p/"compatibility.ini").read_text(); assert json.loads((p/"containers.json").read_text())["version"]==8; print("PASS: newer-version marker and identity schema unchanged without opt-in")'
 # Positive control: same copied volume, same explicit profile, native opt-in.
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" --env KASM_ALLOW_DOWNGRADE=1 \
@@ -192,12 +202,20 @@ for _ in range(45):
             for process in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
                 try:
                     args = process.read_bytes().split(b"\0")
-                    if b"-profile" in args and (b"--allow-downgrade" in args or b"-allow-downgrade" in args) and args[args.index(b"-profile") + 1] == os.fsencode(profile):
+                    if b"-profile" in args and args[args.index(b"-profile") + 1] == os.fsencode(profile) and ((b"--allow-downgrade" in args or b"-allow-downgrade" in args) == (sys.argv[2]=="initial")):
                         return True
                 except (OSError, IndexError):
                     pass
             return False
-        assert selected_by_process(), "No running browser process selected the copied path with native opt-in"
+        assert selected_by_process(), "No running browser process selected the copied path with the expected downgrade flag"
+        current=json.loads((profile/"containers.json").read_text())
+        backups=list(profile.glob(".kasm-containers-before-downgrade-*"))
+        assert len(backups)==1 and backups[0].stat().st_mode & 0o777 == 0o600
+        previous=json.loads(backups[0].read_text())
+        assert previous["version"]==8 and current["version"]==6
+        assert current["lastUserContextId"]==previous["lastUserContextId"]
+        assert [{k:v for k,v in x.items() if k!="l10nId"} for x in current["identities"]]==previous["identities"]
+        print("PASS: container schema 8 to 6, exact identity fields and counter preserved; one private metadata backup")
         assert re.search(r"(?m)^LastVersion=153\.", (profile/"compatibility.ini").read_text()), "ESR did not update compatibility marker"
         assert profile.resolve().is_relative_to(home.resolve()), 'Profile escaped home volume'
         addons = json.loads((profile/'extensions.json').read_text())['addons']
@@ -207,7 +225,7 @@ for _ in range(45):
                 and addon.get('appDisabled') is False and addon.get('userDisabled') is False
                 and isinstance(addon.get('signedState'), int) and addon['signedState'] < 2
                 and installed.is_file() and hashlib.sha256(installed.read_bytes()).hexdigest() == expected):
-            print('PASS: ESR 153 opened synthetic 160-marked profile with native --allow-downgrade')
+            print('PASS: ESR 153 selected preserved profile; phase='+sys.argv[2])
             print('PASS: ESR home profile path', profile.relative_to(home))
             print('PASS: ESR active unsigned source extension', json.dumps({
                 'phase': sys.argv[2], 'id': extension_id, 'version': addon['version'],
@@ -232,7 +250,14 @@ docker restart "$driver"
 docker exec -i "$driver" node - "$version" --after-restart "${shot_args[@]}" < scripts/esr-smoke.js
 # Allow Firefox to flush the fixture cookie and local storage to the home volume.
 sleep 15
-docker restart --time 30 "$browser"
+docker stop --time 30 "$browser"
+docker rm "$browser"
+# Ordinary restart after conversion must work with downgrade protection back on.
+docker run -d --name "$browser" --network "$network" --shm-size=512m \
+  --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" \
+  --mount "type=volume,src=$volume,dst=/home/kasm-user" \
+  --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
+  "$prefix-firefox"
 docker exec -i "$driver" node - "$version" --after-restart --after-browser-restart "${shot_args[@]}" < scripts/esr-smoke.js
 verify_unsigned_install browser-restart | tee "$tmp/restarted-install"
 # Same profile path and API fixture identities after restart, not a new profile.

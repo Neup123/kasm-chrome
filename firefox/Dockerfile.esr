@@ -27,7 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/kasm-mozilla.asc] https://packages.mozilla.org/apt mozilla main' > /etc/apt/sources.list.d/kasm-mozilla.list \
     && printf '%s\n' 'Package: firefox-esr' 'Pin: origin packages.mozilla.org' 'Pin-Priority: 1001' > /etc/apt/preferences.d/kasm-firefox-esr \
     && apt-get update && apt-get install -y --no-install-recommends firefox-esr \
-    && firefox-esr --version | grep -i esr \
+    && firefox-esr --version | grep -E "153\.[0-9.]+esr" \
     && rm -rf /var/lib/apt/lists/*
 # Keep Kasm's startup loop and VNC, selecting the ESR executable explicitly.
 RUN grep -qx 'START_COMMAND="firefox"' /dockerstartup/custom_startup.sh \

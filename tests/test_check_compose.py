@@ -1,5 +1,7 @@
 """Offline regression fixtures for the existing Compose source checker."""
 import copy
+import json
+import sqlite3
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -185,6 +187,82 @@ class ExistingProfileSelectionTests(unittest.TestCase):
                 self.assertEqual(self.selector.select(home, "", "-profile /esr-profile"), "-profile /esr-profile")
                 self.assertRaisesRegex(ValueError, "ESR_PROFILE_DOWNGRADE_REQUIRES_EXISTING_PROFILE",
                                        self.selector.select, home, "", "-profile /esr-profile", "1")
+
+
+class ContainerCompatibilityTests(ExistingProfileSelectionTests):
+    def metadata(self, version):
+        rows = [
+            {"userContextId": 1, "public": True, "icon": "fingerprint", "color": "blue"},
+            {"userContextId": 6, "public": True, "icon": "circle", "color": "blue", "name": "Fixture"},
+            {"userContextId": 5, "public": False, "icon": "", "color": "", "name": "userContextIdInternal.thumbnail", "accessKey": ""},
+            {"userContextId": 4294967295, "public": False, "icon": "", "color": "", "name": "userContextIdInternal.webextStorageLocal", "accessKey": ""},
+        ]
+        if version != 8:
+            rows[0]["l10nId"] = "user-context-personal" + ("2" if version == 7 else "")
+        result = {"version": version, "lastUserContextId": 6, "identities": rows}
+        if version == 8:
+            result["siteAssociations"] = {}
+        return result
+
+    def test_exact_reverse_migration(self):
+        for version in (7, 8):
+            data = self.metadata(version)
+            old = copy.deepcopy(data)
+            self.assertEqual(self.selector.compatible_metadata(data, "1"), self.metadata(6))
+            self.assertEqual(data, old)
+            with self.assertRaisesRegex(ValueError, "ESR_PROFILE_CONTAINER_DOWNGRADE_REQUIRES_OPT_IN"):
+                self.selector.compatible_metadata(data, "0")
+        self.assertIsNone(self.selector.compatible_metadata(self.metadata(6), "0"))
+
+    def test_fail_closed_unknown_schema_or_semantics(self):
+        for mutate in (
+            lambda d: d.update(version=9),
+            lambda d: d.update(siteAssociations={"fixture.invalid":6}),
+            lambda d: d["identities"][1].update(userContextId=1),
+            lambda d: d["identities"][1].update(userContextId=7),
+            lambda d: d["identities"][1].update(policy=True),
+            lambda d: d["identities"].pop(),
+            lambda d: d["identities"][0].update(userContextId=4, public=False),
+            lambda d: d.update(extra="unknown"),
+        ):
+            data = self.metadata(8)
+            mutate(data)
+            with self.assertRaises(ValueError):
+                self.selector.compatible_metadata(data, "1")
+
+    def test_atomic_conversion_and_read_only_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory)
+            path = p / "containers.json"
+            original = json.dumps(self.metadata(8)).encode()
+            path.write_bytes(original)
+            (p / "compatibility.ini").write_text("LastVersion=160.0.1_20261201000000/20261201000000\n")
+            with sqlite3.connect(p / "cookies.sqlite") as db:
+                db.execute("PRAGMA user_version=18")
+            with self.assertRaisesRegex(ValueError, "ESR_PROFILE_UNSUPPORTED_COOKIE_SCHEMA"):
+                self.selector.prepare_profile(p, "1")
+            self.assertEqual(path.read_bytes(), original)
+            with sqlite3.connect(p / "cookies.sqlite") as db:
+                db.execute("PRAGMA user_version=17")
+            cookie_bytes = (p / "cookies.sqlite").read_bytes()
+            with patch.object(self.selector.subprocess, "run") as process:
+                process.return_value.returncode = 0
+                with self.assertRaisesRegex(ValueError, "ESR_PROFILE_BROWSER_NOT_STOPPED"):
+                    self.selector.prepare_profile(p, "1")
+                self.assertEqual(path.read_bytes(), original)
+                process.return_value.returncode = 1
+                self.selector.prepare_profile(p, "1")
+            backups = list(p.glob(".kasm-containers-before-downgrade-*"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_bytes(), original)
+            self.assertEqual(backups[0].stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(path.read_bytes()), self.metadata(6))
+            self.assertEqual((p / "cookies.sqlite").read_bytes(), cookie_bytes)
+            (p / "compatibility.ini").write_text("LastVersion=153.9.0_20261201000000/20261201000000\n")
+            before = path.stat().st_mtime_ns
+            self.selector.prepare_profile(p, "0")
+            self.assertEqual(path.stat().st_mtime_ns, before)
+            self.assertEqual(list(p.glob(".kasm-containers-before-downgrade-*")), backups)
 
 
 if __name__ == "__main__":
