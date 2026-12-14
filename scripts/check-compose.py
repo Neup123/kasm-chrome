@@ -153,7 +153,8 @@ def validate_production_esr(root: Path) -> None:
     production["services"]["firefox"]["build"]["dockerfile"] = "firefox/Dockerfile.esr"
     production["services"]["firefox"]["environment"]["KASM_FIREFOX_PROFILE"] = (
         "${KASM_FIREFOX_PROFILE:?existing Firefox profile relative to /home/kasm-user required}")
-    require(esr == production, "Production ESR Compose must differ only in Firefox recipe and explicit profile input")
+    production["services"]["firefox"]["environment"]["KASM_ALLOW_DOWNGRADE"] = "${KASM_ALLOW_DOWNGRADE:-0}"
+    require(esr == production, "Production ESR Compose must differ only in Firefox recipe and explicit profile inputs")
     recipe = (root / "firefox/Dockerfile.esr").read_text()
     require(not re.search(r"(?im)^\s*ENV\s+APP_ARGS(?:\s|=)", recipe),
             "ESR image must not select a fresh profile by default")
@@ -162,6 +163,8 @@ def validate_production_esr(root: Path) -> None:
             "ESR startup must use the existing-profile guard")
     require("RUN python3 verify-xpi.py companion.xpi --source extension" in recipe,
             "ESR image must verify the source-built unsigned XPI")
+    require(not re.search(r"(?im)^\s*ENV\s+(?:MOZ_ALLOW_DOWNGRADE|KASM_ALLOW_DOWNGRADE)(?:\s|=)", recipe),
+            "ESR image must not enable downgrade globally")
     require("--require-signature" not in recipe and "kasm-agent-signed.xpi" not in recipe,
             "Production ESR image must not depend on signing")
     isolated = yaml.safe_load((root / "docker-compose.esr-test.yml").read_text())

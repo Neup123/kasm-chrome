@@ -24,8 +24,8 @@ sessions, type/click/readback, wrong-context rejection, and restart persistence.
 
 Limitations: no real ChatGPT account, no KasmVNC GUI click inventory, no Coolify
 production routing or existing profile migration. The production migration is approved; it requires a verified compatible
-existing profile, restorable backup and rollback preflight. Never bypass
-Firefox downgrade protection. Do not run Release and ESR concurrently against
+existing profile, restorable backup and rollback preflight. Native downgrade
+protection is on by default; a scoped explicit opt-in is available. Do not run Release and ESR concurrently against
 the same volume, driver alias, public routes or port. The disposable smoke uses a synthetic home mount and explicit copied-profile
 startup; it does not establish the live profile path or version compatibility. The Kasm base is a rolling tag; capture the tested image digest
 before any promotion. State machine implementation is unchanged; the smoke
@@ -56,16 +56,16 @@ synthetic profile metadata, not browsing data or secrets.
 ## Production migration
 
 `docker-compose.esr.yml` differs from `docker-compose.yml` only in the
-Firefox Dockerfile path and the required KASM_FIREFOX_PROFILE environment
-input. The whole parsed configuration is checked for equality after those
+Firefox Dockerfile path, required KASM_FIREFOX_PROFILE and optional
+KASM_ALLOW_DOWNGRADE environment inputs. The whole parsed configuration is checked for equality after those
 substitutions. It uses the original external home
 volume, external network, routes, port, secrets and service names. The image guards native explicit profile selection, without a fresh-profile
 APP_ARGS default.
 Stop the old application before starting the replacement, verify that the
 exact previous profile and named container IDs are selected (do not create a
 replacement profile), and verify session and driver access. If Firefox chooses
-another profile or refuses a downgrade, stop and restore from the approved
-backup; do not force a downgrade. Keep the old image and profile backup until
+another profile or fails despite the approved opt-in, stop and restore from
+the approved backup; never change compatibility files on the live profile. Keep the old image and profile backup until
 acceptance completes. The isolated ESR stack remains a separate test recipe.
 
 ### Source pin failure prevention
@@ -83,12 +83,14 @@ select the old profile. Production Compose requires KASM_FIREFOX_PROFILE,
 relative to /home/kasm-user, taken from the live Release about:support Profile
 Directory. Startup selects this exact existing path with native -profile;
 it refuses missing/invalid/incomplete targets and conflicting APP_ARGS.
-No directory creation, registry rewrite or downgrade override. Isolated
+No directory creation or registry rewrite. The optional native downgrade
+flag is restricted to an explicitly selected existing profile. Isolated
 APP_ARGS=-profile /esr-profile remains a separate test-only option.
 The disposable integration seeds a real ESR-compatible donor, stops it,
 copies its data into a Release-shaped path in another home volume, then opens
 that exact copy and verifies original IDs and markers without reseeding.
-This tests profile selection, not compatibility with a newer Release build.
+This tests profile selection and the native downgrade gate using a synthetic
+160.0.1 LastVersion marker, not actual newer Release database formats.
 Read live Release version/path and confirm compatibility before cutover.
 
 Kasm upstream release/1.18.0 install_firefox.sh creates the profile named
@@ -98,9 +100,24 @@ installation hash in profiles.ini. See https://github.com/kasmtech/workspaces-im
 The test uses the newer Kasm layout with a Release installation mapping;
 the exact live directory still comes from about:support, not the upstream
 recipe alone. Native process arguments and existing fixture data both prove
-selection in CI. The donor is compatible ESR data, not a Release downgrade.
+selection in CI. The donor is compatible ESR data with a synthetic newer-version
+marker, not data actually written by Release 160.0.1.
 
 The migration fixture copies the initialized synthetic Kasm home (including
 .bashrc and desktop configuration) as well as the populated Firefox profile.
 Kasm's default-profile startup uses .bashrc to distinguish existing homes;
 copying only Firefox files does not represent an existing Kasm home.
+
+## Explicit native downgrade opt-in
+
+KASM_ALLOW_DOWNGRADE defaults to 0; only 1 adds Mozilla's documented
+--allow-downgrade argument to a validated existing profile. Other values,
+conflicting APP_ARGS and global MOZ_ALLOW_DOWNGRADE are rejected. No marker
+rewrite is performed at runtime. Mozilla warns about profile corruption:
+https://support.mozilla.org/en-US/kb/dedicated-profiles-firefox-installation .
+The disposable fixture changes only LastVersion to 160.0.1, checks the
+negative 503 control with opt-in absent, and then checks native ESR 153
+startup, original data/identities and extension bridge with opt-in enabled.
+Do not treat this synthetic marker test as proof that all Release 160
+storage formats are compatible. Back up the entire existing profile before
+any live opt-in; remove the opt-in after acceptance.

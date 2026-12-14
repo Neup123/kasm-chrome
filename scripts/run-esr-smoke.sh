@@ -94,8 +94,8 @@ sleep 15
 docker stop --time 30 "$browser"
 docker rm "$browser"
 # Copy only synthetic fixture data to a separate Release-shaped home volume.
-# No production volume, real account, downgrade bypass or profile registry edit
-# on the real host. A pre-existing ESR-compatible donor is used deliberately.
+# No production volume, real account or registry edit on the real host.
+# Seed only a synthetic newer-version compatibility marker on ESR data.
 profile_rel=.config/mozilla/firefox/kasm
 docker run --rm --network none --user root --entrypoint /bin/sh \
   --mount "type=volume,src=$donor,dst=/donor,readonly" \
@@ -128,8 +128,33 @@ selected=$(docker run --rm --network none --entrypoint python3 \
     /opt/kasm-driver/select-esr-profile.py)
 test "$selected" = "-profile /home/kasm-user/$profile_rel"
 echo 'PASS: explicit copied-profile guard resolves expected path before startup'
+# Change only LastVersion on this disposable copy. Keep the donor intact.
+docker run --rm -i --network none --user 1000:1000 --entrypoint python3 \
+  --mount "type=volume,src=$volume,dst=/home/kasm-user" "$prefix-firefox" - <<'PY'
+from pathlib import Path
+import re
+p=Path("/home/kasm-user/.config/mozilla/firefox/kasm/compatibility.ini")
+original=p.read_text()
+updated,count=re.subn(r"(?m)^LastVersion=[^\r\n]+", "LastVersion=160.0.1_20261201000000/20261201000000", original)
+assert count==1
+p.write_text(updated)
+print("PASS: synthetic copied profile LastVersion=160.0.1 (ESR-origin data)")
+PY
+# Negative control: native startup without opt-in must not establish a bridge.
 docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" \
+  --mount "type=volume,src=$volume,dst=/home/kasm-user" \
+  --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
+  "$prefix-firefox"
+docker exec -i "$driver" node - "$version" --expect-downgrade-block < scripts/esr-smoke.js
+docker stop --time 30 "$browser"
+docker rm "$browser"
+docker run --rm --network none --entrypoint python3 \
+  --mount "type=volume,src=$volume,dst=/home/kasm-user,readonly" "$prefix-firefox" \
+  -c 'from pathlib import Path; assert "LastVersion=160.0.1_" in Path("/home/kasm-user/.config/mozilla/firefox/kasm/compatibility.ini").read_text(); print("PASS: newer-version marker unchanged without opt-in")'
+# Positive control: same copied volume, same explicit profile, native opt-in.
+docker run -d --name "$browser" --network "$network" --shm-size=512m \
+  --env-file "$tmp/browser.env" --env "KASM_FIREFOX_PROFILE=$profile_rel" --env KASM_ALLOW_DOWNGRADE=1 \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" \
   --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
   "$prefix-firefox"
@@ -144,7 +169,7 @@ docker image inspect "$prefix-firefox" --format 'TESTED_ESR_IMAGE_ID {{.Id}}'
 # the ready bridge. This reads the synthetic CI profile, never a live profile.
 verify_unsigned_install() {
   docker exec -i "$browser" python3 - "$version" "$1" <<'PY'
-import hashlib, json, os, pathlib, sys, time, zipfile
+import hashlib, json, os, pathlib, re, sys, time, zipfile
 home = pathlib.Path("/home/kasm-user")
 assert os.path.ismount(home), "Production home is not a mount"
 assert "-profile /esr-profile" not in os.environ.get("APP_ARGS", ""), "Fresh-profile override inherited"
@@ -167,12 +192,13 @@ for _ in range(45):
             for process in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
                 try:
                     args = process.read_bytes().split(b"\0")
-                    if b"-profile" in args and args[args.index(b"-profile") + 1] == os.fsencode(profile):
+                    if b"-profile" in args and (b"--allow-downgrade" in args or b"-allow-downgrade" in args) and args[args.index(b"-profile") + 1] == os.fsencode(profile):
                         return True
                 except (OSError, IndexError):
                     pass
             return False
-        assert selected_by_process(), "No running browser process selected the copied path"
+        assert selected_by_process(), "No running browser process selected the copied path with native opt-in"
+        assert re.search(r"(?m)^LastVersion=153\.", (profile/"compatibility.ini").read_text()), "ESR did not update compatibility marker"
         assert profile.resolve().is_relative_to(home.resolve()), 'Profile escaped home volume'
         addons = json.loads((profile/'extensions.json').read_text())['addons']
         addon = next(a for a in addons if a['id'] == extension_id)
@@ -181,6 +207,7 @@ for _ in range(45):
                 and addon.get('appDisabled') is False and addon.get('userDisabled') is False
                 and isinstance(addon.get('signedState'), int) and addon['signedState'] < 2
                 and installed.is_file() and hashlib.sha256(installed.read_bytes()).hexdigest() == expected):
+            print('PASS: ESR 153 opened synthetic 160-marked profile with native --allow-downgrade')
             print('PASS: ESR home profile path', profile.relative_to(home))
             print('PASS: ESR active unsigned source extension', json.dumps({
                 'phase': sys.argv[2], 'id': extension_id, 'version': addon['version'],

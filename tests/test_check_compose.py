@@ -92,12 +92,15 @@ class ProductionEsrSourceTests(unittest.TestCase):
                                               "dockerfile: firefox/Dockerfile.esr\n")
                          .replace("      VNC_PW: ${VNC_PW:?existing VNC secret required}\n",
                                   "      VNC_PW: ${VNC_PW:?existing VNC secret required}\n"
-                                  "      KASM_FIREFOX_PROFILE: ${KASM_FIREFOX_PROFILE:?existing Firefox profile relative to /home/kasm-user required}\n"))
+                                  "      KASM_FIREFOX_PROFILE: ${KASM_FIREFOX_PROFILE:?existing Firefox profile relative to /home/kasm-user required}\n"
+                                  "      KASM_ALLOW_DOWNGRADE: ${KASM_ALLOW_DOWNGRADE:-0}\n"))
 
     def test_reject_production_parity_drift(self):
         for name, mutate in {
             "profile": lambda c: c["services"]["firefox"].update(volumes=["esr-profile:/esr-profile"]),
             "missing profile input": lambda c: c["services"]["firefox"]["environment"].pop("KASM_FIREFOX_PROFILE"),
+            "default downgrade": lambda c: c["services"]["firefox"]["environment"].update(KASM_ALLOW_DOWNGRADE="1"),
+            "missing downgrade input": lambda c: c["services"]["firefox"]["environment"].pop("KASM_ALLOW_DOWNGRADE"),
             "fresh args": lambda c: c["services"]["firefox"]["environment"].update(APP_ARGS="-profile /esr-profile"),
             "ports": lambda c: c["services"]["firefox"].pop("ports"),
             "routes": lambda c: c["services"]["firefox"]["labels"].pop(),
@@ -112,6 +115,7 @@ class ProductionEsrSourceTests(unittest.TestCase):
 
     def test_reject_image_profile_override_or_signing_requirement(self):
         for suffix in ('ENV APP_ARGS="-profile /esr-profile"', "ENV APP_ARGS -profile /esr-profile",
+                       "ENV MOZ_ALLOW_DOWNGRADE=1", "ENV KASM_ALLOW_DOWNGRADE=1",
                        "RUN python3 verify-xpi.py companion.xpi --require-signature",
                        "COPY artifacts/kasm-agent-signed.xpi /tmp/companion.xpi"):
             with self.subTest(suffix=suffix), self.assertRaises(checker.CheckError):
@@ -156,6 +160,11 @@ class ExistingProfileSelectionTests(unittest.TestCase):
                     (profile / marker).write_text("synthetic marker")
                 with patch.object(self.selector.os.path, "ismount", return_value=True):
                     self.assertEqual(self.selector.select(home, relative, ""), "-profile " + str(profile))
+                    self.assertEqual(self.selector.select(home, relative, "", "1"),
+                                     "-profile " + str(profile) + " --allow-downgrade")
+                    for invalid_flag in ("true", "yes", "2", "1 --other"):
+                        self.assertRaisesRegex(ValueError, "ESR_PROFILE_INVALID_DOWNGRADE_OPT_IN",
+                                               self.selector.select, home, relative, "", invalid_flag)
                     self.assertRaisesRegex(ValueError, "ESR_PROFILE_CONFLICTING_APP_ARGS",
                                            self.selector.select, home, relative, "-allow-downgrade")
                     (profile / "cookies.sqlite").unlink()
@@ -174,6 +183,8 @@ class ExistingProfileSelectionTests(unittest.TestCase):
                                            self.selector.select, home, absent, "")
                 self.assertRaisesRegex(ValueError, "ESR_PROFILE_REQUIRED", self.selector.select, home, "", "")
                 self.assertEqual(self.selector.select(home, "", "-profile /esr-profile"), "-profile /esr-profile")
+                self.assertRaisesRegex(ValueError, "ESR_PROFILE_DOWNGRADE_REQUIRES_EXISTING_PROFILE",
+                                       self.selector.select, home, "", "-profile /esr-profile", "1")
 
 
 if __name__ == "__main__":

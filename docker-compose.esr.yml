@@ -9,6 +9,7 @@ services:
     environment:
       VNC_PW: ${VNC_PW:?existing VNC secret required}
       KASM_FIREFOX_PROFILE: ${KASM_FIREFOX_PROFILE:?existing Firefox profile relative to /home/kasm-user required}
+      KASM_ALLOW_DOWNGRADE: ${KASM_ALLOW_DOWNGRADE:-0}
     ports:
       - "6901:6901"
     expose:

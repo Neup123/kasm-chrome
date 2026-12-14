@@ -12,7 +12,11 @@ gates for that path. Preserve the existing production home profile, service
 identities, network, secrets and derived policy; verify profile compatibility,
 backup and actual mount identity before upgrading. Stop the old application
 before starting its replacement, never share the live volume/port/routes.
-Verify actual profile selection before using it; never force a downgrade.
+Verify actual profile selection before using it. Downgrade protection is on by default.
+For an explicitly approved downgrade on a verified restorable copy, set
+KASM_ALLOW_DOWNGRADE=1 to pass the native --allow-downgrade flag for that
+exact existing path. It can cause irreversible profile-format data loss;
+a successful fixture test does not prove live profile compatibility.
 Read the running Release browser's about:support Profile Directory before
 cutover. Supply its path relative to /home/kasm-user in KASM_FIREFOX_PROFILE.
 Kasm's normal seeded directory is .config/mozilla/firefox/kasm (147+) or
@@ -43,8 +47,9 @@ verify it matches the actual existing home mount. Do not copy the isolated
 application's environment or profile. A separate application may point to a
 different volume; an old ESR commit may use /esr-profile regardless of that
 variable. Verify the actual previously selected Firefox profile and ESR
-compatibility on a restorable copy before cutover. Never force a downgrade
-or let a new default profile pass as a migration. Preserve the existing
+compatibility on a restorable copy before cutover. Keep downgrade protection
+on unless the exact migration is approved and a recoverable backup exists.
+Never let a new default profile pass as a migration. Preserve the existing
 routes, external network and secret references. Use a unique reviewed image
 tag, confirm rollback images and backup, then deploy without cache and
 verify the import log's exact SHA before evaluating runtime readiness. On a

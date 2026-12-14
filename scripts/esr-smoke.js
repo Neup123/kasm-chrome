@@ -72,6 +72,18 @@ async function captureFixturePair(a,ta,b,tb,phase){
   console.log('PASS: unattended native JPEG capture on both named fixture tabs, distinct pixels encoded, unchanged activation and wrong-container rejection; phase='+phase+' A_active='+flags[0]+' B_active='+flags[1]);
 }
 async function main(){
+  if(process.argv.includes('--expect-downgrade-block')){
+    // The donor socket must be disconnected before evaluating the negative control.
+    await until(async()=> (await request('/status')).body.result?.bridge?.state!=='ready','donor bridge disconnected',10000);
+    for(let i=0;i<15;i++){
+      const r=await request('/commands',{cmd:'containers.list'});
+      assert.equal(r.status,503,'Newer-version profile unexpectedly connected without opt-in');
+      assert.equal(r.body.error?.code,'BROWSER_UNAVAILABLE');
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    console.log('PASS: newer-version profile without downgrade opt-in returns BROWSER_UNAVAILABLE');
+    return;
+  }
   await ready();
   console.log('PASS: '+(process.argv.includes('--signed-release')?'signed Release ':'unsigned ESR ')+process.argv[2]+' policy install and live bridge');
   assert.equal((await request('/status',null,false)).status,401);

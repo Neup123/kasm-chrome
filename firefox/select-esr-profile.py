@@ -5,8 +5,12 @@ from pathlib import Path
 import re
 import sys
 
-def select(home, relative, app_args):
+def select(home, relative, app_args, allow_downgrade="0"):
+    if allow_downgrade not in ("0", "1"):
+        raise ValueError("ESR_PROFILE_INVALID_DOWNGRADE_OPT_IN")
     if not relative:
+        if allow_downgrade == "1":
+            raise ValueError("ESR_PROFILE_DOWNGRADE_REQUIRES_EXISTING_PROFILE")
         if app_args == "-profile /esr-profile" and os.path.ismount("/esr-profile"):
             return app_args
         raise ValueError("ESR_PROFILE_REQUIRED")
@@ -28,15 +32,18 @@ def select(home, relative, app_args):
             raise ValueError("ESR_PROFILE_INCOMPLETE")
     if not os.access(profile, os.R_OK | os.W_OK | os.X_OK):
         raise ValueError("ESR_PROFILE_NOT_WRITABLE")
-    # Explicit native -profile selection; never touch registry or downgrade protection.
-    return "-profile " + str(profile)
+    # Native opt-in only, scoped to the validated existing directory.
+    # Never edit compatibility.ini or allow arbitrary startup arguments.
+    return "-profile " + str(profile) + (" --allow-downgrade" if allow_downgrade == "1" else "")
 
 if __name__ == "__main__":
     try:
         if os.environ.get("MOZ_ALLOW_DOWNGRADE"):
             raise ValueError("ESR_PROFILE_DOWNGRADE_OVERRIDE_FORBIDDEN")
-        print(select("/home/kasm-user", os.environ.get("KASM_FIREFOX_PROFILE", ""),
-                     os.environ.get("APP_ARGS", "")))
+        args = select("/home/kasm-user", os.environ.get("KASM_FIREFOX_PROFILE", ""),
+                      os.environ.get("APP_ARGS", ""), os.environ.get("KASM_ALLOW_DOWNGRADE", "0"))
+        print("ESR_PROFILE_SELECTION_OK allow_downgrade=" + ("1" if args.endswith(" --allow-downgrade") else "0"), file=sys.stderr)
+        print(args)
     except (ValueError, OSError) as exc:
         print(str(exc) if isinstance(exc, ValueError) and str(exc).startswith("ESR_PROFILE_")
               else "ESR_PROFILE_CHECK_FAILED", file=sys.stderr)

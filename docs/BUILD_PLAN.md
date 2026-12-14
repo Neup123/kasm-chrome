@@ -162,3 +162,13 @@ The disposable donor-copy smoke verifies migration selection independently
 of fresh ESR initialization. Live Release compatibility and exact path remain
 separate checks. Production topology parity allows only the ESR recipe and
 required KASM_FIREFOX_PROFILE input.
+
+## Explicit native downgrade control
+
+KASM_ALLOW_DOWNGRADE=0 (default) retains Mozilla's native protection. Value
+1 appends only --allow-downgrade to a validated existing profile launch;
+no global override, arbitrary args or persistent state machine. Existing
+selector and Compose parity checks extended. Disposable CI changes only
+LastVersion on the synthetic copy to 160.0.1, compares no-opt-in and opt-in
+startup, then checks original identities/data, bridge, active extension and
+restart. No proof of real Release 160 database compatibility or live cutover.
