@@ -113,5 +113,27 @@ class ProductionEsrSourceTests(unittest.TestCase):
                 self.check(recipe=self.recipe + "\n" + suffix + "\n")
 
 
+class EsrSourceSelectionTests(unittest.TestCase):
+    def test_exact_pin(self):
+        checker.validate_esr_source_selection("review/candidate", "a" * 40,
+                                              "review/candidate", "a" * 40,
+                                              "/docker-compose.esr.yml")
+
+    def test_reject_stale_or_incomplete_selection(self):
+        for branch, sha, path in [
+            ("review/candidate", "b" * 40, "/docker-compose.esr.yml"),
+            ("review/candidate", "HEAD", "/docker-compose.esr.yml"),
+            ("review/candidate", "a" * 7, "/docker-compose.esr.yml"),
+            ("main", "a" * 40, "/docker-compose.esr.yml"),
+            ("review/candidate", "a" * 40, "/docker-compose.yml"),
+        ]:
+            with self.subTest(branch=branch, sha=sha, path=path), self.assertRaises(checker.CheckError):
+                checker.validate_esr_source_selection("review/candidate", "a" * 40,
+                                                      branch, sha, path)
+        with self.assertRaises(checker.CheckError):
+            checker.validate_esr_source_selection("", "a" * 40, "", "a" * 40,
+                                                  "/docker-compose.esr.yml")
+
+
 if __name__ == "__main__":
     unittest.main()

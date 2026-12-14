@@ -144,3 +144,11 @@ ESR smoke uses the production home mount and inherited startup on a disposable
 profile, checks the exact selected profile path, unsigned add-on and persistent
 fixture identities after restart. No new state machine. Live profile
 compatibility, routing, backup and migration are separate acceptance checks.
+
+## Coolify ESR source-selection preflight
+
+Validate read-back branch, exact immutable commit and Compose path against
+reviewed checkout before starting production migration. Keep the Compose
+parity contract unchanged. Reuse check-compose.py; no new state machine.
+The check does not query Coolify, prove actual profile identity or execute a
+cutover. The deployment guide requires separate backup and profile checks.

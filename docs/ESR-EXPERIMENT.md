@@ -67,3 +67,11 @@ replacement profile), and verify session and driver access. If Firefox chooses
 another profile or refuses a downgrade, stop and restore from the approved
 backup; do not force a downgrade. Keep the old image and profile backup until
 acceptance completes. The isolated ESR stack remains a separate test recipe.
+
+### Source pin failure prevention
+
+See the in-place source-selection preflight in [DEPLOYMENT.md](DEPLOYMENT.md).
+The branch, full immutable commit and Compose path must be updated together.
+A successful isolated deployment of an older pin does not validate production
+profile migration. Keep the existing production application and verified home
+volume; do not attach the same profile to two running browsers.

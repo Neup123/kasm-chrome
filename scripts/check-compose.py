@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
 
 import yaml
 
@@ -246,6 +247,19 @@ def validate_isolated(root: Path) -> None:
             "Isolated bootstrap must receive the reviewed source manifest")
 
 
+def validate_esr_source_selection(reviewed_branch: str, reviewed_commit: str,
+                                  configured_branch: str, configured_commit: str,
+                                  configured_compose: str) -> None:
+    """Compare read-back Coolify source fields with the reviewed checkout."""
+    require(bool(reviewed_branch) and bool(re.fullmatch(r"[0-9a-f]{40}", reviewed_commit)),
+            "A reviewed branch and full immutable commit SHA are required")
+    require(configured_branch == reviewed_branch, "Coolify branch differs from reviewed branch")
+    require(configured_commit == reviewed_commit,
+            "Coolify git_commit_sha differs from reviewed commit; update the pin before deploying")
+    require(configured_compose == "/docker-compose.esr.yml",
+            "Coolify Compose location must be /docker-compose.esr.yml")
+
+
 def validate_runtime() -> None:
     for name in RUNTIME_NAMES:
         require(bool(os.environ.get(name)), f"Required nonsecret deployment parameter is unset: {name}")
@@ -264,6 +278,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--runtime", action="store_true", help="Check required nonsecret deployment environment parameters; never prints values")
+    parser.add_argument("--esr-source", nargs=3, metavar=("BRANCH", "SHA", "COMPOSE"),
+                        help="Compare read-back Coolify source fields against the local reviewed Git branch and HEAD")
     args = parser.parse_args()
     try:
         validate(args.root)
@@ -271,7 +287,14 @@ def main() -> int:
         validate_production_esr(args.root)
         if args.runtime:
             validate_runtime()
-    except (CheckError, OSError, KeyError, ValueError, TypeError, yaml.YAMLError) as error:
+        if args.esr_source:
+            def git(*command):
+                return subprocess.check_output(["git", "-C", str(args.root), *command],
+                                               text=True, stderr=subprocess.DEVNULL).strip()
+            validate_esr_source_selection(git("branch", "--show-current"), git("rev-parse", "HEAD"),
+                                          *args.esr_source)
+            print("PASS: Coolify ESR branch, immutable commit and Compose path match reviewed checkout")
+    except (CheckError, OSError, KeyError, ValueError, TypeError, yaml.YAMLError, subprocess.CalledProcessError) as error:
         # All messages here describe structure or parameter names, never values.
         if isinstance(error, CheckError):
             print(f"FAIL: {error}", file=sys.stderr)

@@ -15,6 +15,34 @@ before starting its replacement, never share the live volume/port/routes.
 Verify actual profile selection before using it; never force a downgrade. See [ESR deployment](ESR-EXPERIMENT.md). The instructions
 below for standard Firefox Release retain their original signature gate.
 
+### ESR in-place source selection and cutover
+
+Coolify stores the selected branch, `git_commit_sha` and Compose location
+independently. Changing only the branch and Compose path does not clear an
+old explicit SHA. Update all three in one configuration operation, without
+instant deployment, using the existing production application, not a clone.
+Pin the full reviewed candidate commit (not main or an old ESR revision).
+Read the three values back before deploying. Run the existing checker from a
+local checkout of the reviewed branch:
+
+```bash
+python3 scripts/check-compose.py --esr-source '<read-back branch>' '<read-back full commit SHA>' '/docker-compose.esr.yml'
+```
+
+The check compares the actual local Git branch and HEAD, rejects stale pins,
+and validates source parity. It does not retrieve Coolify settings or verify
+the remote mount. Use the same production KASM_PROFILE_VOLUME value and
+verify it matches the actual existing home mount. Do not copy the isolated
+application's environment or profile. A separate application may point to a
+different volume; an old ESR commit may use /esr-profile regardless of that
+variable. Verify the actual previously selected Firefox profile and ESR
+compatibility on a restorable copy before cutover. Never force a downgrade
+or let a new default profile pass as a migration. Preserve the existing
+routes, external network and secret references. Use a unique reviewed image
+tag, confirm rollback images and backup, then deploy without cache and
+verify the import log's exact SHA before evaluating runtime readiness. On a
+failed checkout, stop; no browser/profile diagnosis is implied.
+
 ## Status and release gates (standard Firefox Release)
 
 This guide is an executable handoff for the deployment agent. It is not a
