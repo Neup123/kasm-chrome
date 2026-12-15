@@ -18,7 +18,7 @@
   const COMMANDS = Object.freeze([
     'containers.ensure', 'containers.list', 'tabs.create', 'tabs.navigate',
     'tabs.close', 'tabs.list', 'tabs.readText', 'tabs.eval', 'tabs.click', 'tabs.type',
-    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive'
+    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll'
   ]);
   const COLORS = Object.freeze(['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar']);
   const ICONS = Object.freeze(['fingerprint', 'briefcase', 'dollar', 'cart', 'circle', 'gift', 'vacation', 'food']);
@@ -42,7 +42,7 @@
     'tabs.screenshot': ['tabId', 'scale'], 'tabs.approve': ['tabId', 'service'],
     'tabs.key': ['tabId', 'key'],
     'tabs.inspectAt': ['tabId', 'x', 'y'], 'tabs.clickAt': ['tabId', 'x', 'y', 'inspectionId'],
-    'tabs.mapInteractive': ['tabId']
+    'tabs.mapInteractive': ['tabId'], 'tabs.query': ['tabId','selector'], 'tabs.queryAll': ['tabId','selector']
   });
 
   class ProtocolError extends Error {
@@ -108,7 +108,7 @@
       }
     }
     if (input.selector !== undefined) result.selector = string(input.selector, 'selector', LIMITS.maxSelectorLength, false);
-    if (['tabs.click', 'tabs.type'].includes(input.cmd) || (input.cmd === 'tabs.eval' && input.probe === 'elements')) {
+    if (['tabs.click', 'tabs.type', 'tabs.query', 'tabs.queryAll'].includes(input.cmd) || (input.cmd === 'tabs.eval' && input.probe === 'elements')) {
       if (!result.selector) fail('INVALID_COMMAND', 'selector is required.');
     }
     if (input.cmd === 'tabs.type') result.text = string(input.text, 'text', LIMITS.maxTextLength, true);
