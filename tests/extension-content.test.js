@@ -810,3 +810,21 @@ test('mode control rejects conflicting accessible labels and excludes message ar
     assert.deepEqual(m.clicks,[]);
   }finally{m.close();}
 });
+
+test('general selector queries return bounded snapshots and redact sensitive fields', async () => {
+  const h = harness('<button aria-expanded="true">Open</button><input type="password" value="secret"><input type="hidden" value="token"><input type="range" min="0" max="10" value="4">');
+  try {
+    const first = await h.command('tabs.query', {selector:'button'});
+    assert.equal(first.ok,true);
+    assert.equal(first.result.text,'Open');
+    assert.equal(first.result.attributes['aria-expanded'],'true');
+    assert.equal((await h.command('tabs.query',{selector:'.absent'})).result,null);
+    assert.equal((await h.command('tabs.query',{selector:'['})).error.code,'INVALID_SELECTOR');
+    const all = await h.command('tabs.queryAll',{selector:'input'});
+    assert.equal(all.ok,true);
+    assert.equal(all.result.total,3);
+    assert.equal(all.result.items[0].value,undefined);
+    assert.equal(all.result.items[1].value,undefined);
+    assert.equal(all.result.items[2].value,'4');
+  } finally { h.close(); }
+});
