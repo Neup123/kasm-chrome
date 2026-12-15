@@ -34,3 +34,12 @@ test('hover, focus and keyboard sequence validation', () => {
     assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.keySequence',keys}));
   }
 });
+
+test('rectangular screenshots validate scale and element selector without arbitrary rectangles',()=>{
+  const {selector,...fields}=base;
+  assert.equal(protocol.validateCommand({...fields,cmd:'tabs.screenshotFullPage',scale:0.5}).scale,0.5);
+  assert.throws(()=>protocol.validateCommand({...fields,cmd:'tabs.screenshotFullPage',rect:{x:0,y:0,width:1,height:1}}));
+  assert.throws(()=>protocol.validateCommand({...fields,cmd:'tabs.screenshotElement'}));
+  assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.screenshotElement',scale:2}));
+  assert.equal(protocol.validateCommand({...base,cmd:'tabs.screenshotElement'}).selector,'button');
+});
