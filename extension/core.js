@@ -273,6 +273,8 @@
         case "tabs.scroll":
         case "tabs.listLinks":
         case "tabs.listImages":
+        case "tabs.pageMetadata":
+        case "tabs.listFrames":
         case "tabs.mapInteractive":
           return domCommand(request, identity, isCurrent);
         case "tabs.screenshotFullPage":
