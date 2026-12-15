@@ -893,3 +893,20 @@ test('hover emits synthetic mouse events only on an unobstructed target',async()
     assert.equal((await h.command('tabs.hover',{selector:'#a'})).error.code,'ELEMENT_OCCLUDED');
   } finally { h.close(); }
 });
+
+test('rectangular screenshots measure page and element in document coordinates and reject sensitive pages',async()=>{
+  const h=harness('<main id="box">Example</main>');
+  try {
+    Object.defineProperty(h.document.documentElement,'scrollHeight',{value:2400});
+    Object.defineProperty(h.window,'scrollY',{value:500});
+    const el=h.document.querySelector('#box');
+    el.getBoundingClientRect=()=>({left:10.2,top:20.3,right:110.4,bottom:70.8,width:100.2,height:50.5});
+    assert.deepEqual((await h.command('tabs.screenshotFullPage')).result.rect,{x:0,y:0,width:h.window.innerWidth,height:2400});
+    assert.deepEqual((await h.command('tabs.screenshotElement',{selector:'#box'})).result.rect,{x:10,y:520,width:101,height:51});
+    assert.equal((await h.command('tabs.screenshotElement',{selector:'.absent'})).error.code,'ELEMENT_NOT_FOUND');
+    el.style.display='none';
+    assert.equal((await h.command('tabs.screenshotElement',{selector:'#box'})).error.code,'ELEMENT_HIDDEN');
+    h.document.body.insertAdjacentHTML('beforeend','<iframe></iframe>');
+    assert.equal((await h.command('tabs.screenshotFullPage')).error.code,'SCREENSHOT_SENSITIVE_PAGE');
+  } finally { h.close(); }
+});
