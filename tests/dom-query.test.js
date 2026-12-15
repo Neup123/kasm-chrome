@@ -43,3 +43,12 @@ test('rectangular screenshots validate scale and element selector without arbitr
   assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.screenshotElement',scale:2}));
   assert.equal(protocol.validateCommand({...base,cmd:'tabs.screenshotElement'}).selector,'button');
 });
+
+test('metadata and frame inventory permit only scoped tab fields',()=>{
+  const {selector,...fields}=base;
+  for(const cmd of ['tabs.pageMetadata','tabs.listFrames']){
+    assert.equal(protocol.validateCommand({...fields,cmd}).cmd,cmd);
+    for(const extra of [{frameId:1},{script:'1'},{selector:'iframe'}])
+      assert.throws(()=>protocol.validateCommand({...fields,cmd,...extra}));
+  }
+});
