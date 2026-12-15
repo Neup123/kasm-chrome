@@ -9,3 +9,16 @@ for (const cmd of ['tabs.query','tabs.queryAll']) {
     assert.throws(() => protocol.validateCommand({...base,cmd,code:'1+1'}));
   });
 }
+
+test('wait and scroll command fields are bounded', () => {
+  assert.equal(protocol.validateCommand({...base,cmd:'tabs.waitFor',condition:'present'}).condition,'present');
+  assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.waitFor',condition:'arbitrary'}));
+  assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.scroll',deltaY:100001}));
+  assert.equal(protocol.validateCommand({...base,cmd:'tabs.scroll',deltaY:-40}).deltaX,0);
+  assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.scrollIntoView',selector:''}));
+  for(const cmd of ['tabs.listLinks','tabs.listImages']) {
+    const {selector,...fields}=base;
+    assert.equal(protocol.validateCommand({...fields,cmd}).cmd,cmd);
+    assert.throws(()=>protocol.validateCommand({...fields,cmd,script:'1'}));
+  }
+});
