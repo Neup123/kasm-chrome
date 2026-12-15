@@ -827,16 +827,61 @@
       return {viewport,scrollX:win.scrollX,scrollY:win.scrollY};
     }
 
+    function focusTarget(request,message) {
+      const target = selectOne(request.selector);
+      checkInteractable(target);
+      if (sensitiveField(target) || target.matches('input[type="hidden"]')) fail("CREDENTIAL_INPUT_FORBIDDEN","Credential inputs are outside focus scope.");
+      guard(message);
+      target.focus({preventScroll:true});
+      guard(message);
+      if (doc.activeElement !== target) fail("FOCUS_NOT_APPLIED","The element did not retain focus.");
+      return {focused:true};
+    }
+
+    function hoverTarget(request,message) {
+      const target = selectOne(request.selector);
+      checkInteractable(target);
+      const rect = target.getBoundingClientRect();
+      const x = rect.left + rect.width/2, y = rect.top + rect.height/2;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x<0 || y<0 || x>=win.innerWidth || y>=win.innerHeight)
+        fail("ELEMENT_OUTSIDE_VIEWPORT","Scroll the target into view first.");
+      const hit = doc.elementFromPoint(x,y);
+      if (!hit || !target.contains(hit)) fail("ELEMENT_OCCLUDED","The target center is covered.");
+      const options = {clientX:x,clientY:y,bubbles:true,composed:true,cancelable:true};
+      const events = ["pointerover","pointerenter","pointermove","mouseover","mouseenter","mousemove"];
+      for (const name of events) {
+        guard(message);
+        if (!target.isConnected) fail("ELEMENT_DETACHED","The hover target detached.");
+        const enter = name.endsWith("enter");
+        const EventType = name.startsWith("pointer") ? win.PointerEvent : win.MouseEvent;
+        if (typeof EventType !== "function") continue;
+        target.dispatchEvent(new EventType(name,{...options,bubbles:!enter,cancelable:!enter,pointerType:"mouse",isPrimary:true}));
+      }
+      return {dispatched:true,synthetic:true,x,y};
+    }
+
+    function keySequence(request,message) {
+      const target = request.selector ? selectOne(request.selector) : (doc.activeElement || doc.body);
+      const results = [];
+      for (const chord of request.keys) {
+        guard(message);
+        if ((doc.activeElement || doc.body) !== target) fail("FOCUS_CHANGED","Focus changed during key sequence; inspect before retrying.");
+        results.push(key({...request,key:chord},message));
+      }
+      return {results,synthetic:true};
+    }
+
     function key(request,message) {
       // The internal fixture is allowed only for synthetic key-event smoke
       // tests; ChatGPT is the only external origin already permitted by guard.
-      const target = doc.activeElement || doc.body;
+      const target = request.selector ? selectOne(request.selector) : (doc.activeElement || doc.body);
       checkInteractable(target);
+      if (request.selector && doc.activeElement !== target) fail("FOCUS_REQUIRED","Focus the selected element first.");
       if (sensitiveField(target)) fail("CREDENTIAL_INPUT_FORBIDDEN","Credential inputs are outside keyboard scope.");
       const parts = request.key.split("+");
       const raw = parts.pop();
       const letter = /^[A-Z]$/.test(raw);
-      const keyValue = letter && !parts.includes("Shift") ? raw.toLowerCase() : raw;
+      const keyValue = raw === "Space" ? " " : letter && !parts.includes("Shift") ? raw.toLowerCase() : raw;
       const code = letter ? "Key"+raw : /^[0-9]$/.test(raw) ? "Digit"+raw : raw;
       const options = {key:keyValue,code,ctrlKey:parts.includes("Ctrl"),shiftKey:parts.includes("Shift"),
         altKey:parts.includes("Alt"),metaKey:parts.includes("Meta"),bubbles:true,cancelable:true,composed:true};
@@ -868,6 +913,9 @@
           case "tabs.screenshot": result = screenshotContext(); break;
           case "tabs.approve": result = await approve(request, message); break;
           case "tabs.key": result = key(request, message); break;
+          case "tabs.keySequence": result = keySequence(request,message); break;
+          case "tabs.hover": result = hoverTarget(request,message); break;
+          case "tabs.focus": result = focusTarget(request,message); break;
           case "tabs.inspectAt": result = inspectAt(request); break;
           case "tabs.clickAt": result = clickAt(request,message); break;
           case "tabs.query": case "tabs.queryAll": result = queryElements(request); break;
