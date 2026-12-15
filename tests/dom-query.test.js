@@ -22,3 +22,15 @@ test('wait and scroll command fields are bounded', () => {
     assert.throws(()=>protocol.validateCommand({...fields,cmd,script:'1'}));
   }
 });
+
+test('hover, focus and keyboard sequence validation', () => {
+  for (const cmd of ['tabs.hover','tabs.focus']) {
+    assert.equal(protocol.validateCommand({...base,cmd}).selector,'button');
+    assert.throws(()=>protocol.validateCommand({...base,cmd,selector:''}));
+  }
+  assert.equal(protocol.validateCommand({...base,cmd:'tabs.key',key:'Space'}).key,'Space');
+  assert.deepEqual(protocol.validateCommand({...base,cmd:'tabs.keySequence',keys:['Ctrl+A','Shift+Tab','Insert']}).keys,['Ctrl+A','Shift+Tab','Insert']);
+  for(const keys of [[],Array(17).fill('Enter'),['Ctrl+Ctrl+A'],['F12'],['A']]) {
+    assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.keySequence',keys}));
+  }
+});
