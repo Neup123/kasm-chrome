@@ -309,3 +309,27 @@ test('broad manifest permission does not permit content injection into a changed
   await assert.rejects(h.router.dispatch(request('tabs.readText',{tabId:11})),{code:'URL_FORBIDDEN'});
   assert.deepEqual(h.calls.filter(c=>c[0]==='inject').map(c=>c[2].file),['/protocol.js']);
 });
+
+test('rectangular screenshots use native explicit-tab document rectangle without scrolling',async()=>{
+  for(const cmd of ['tabs.screenshotFullPage','tabs.screenshotElement']){
+    const h=screenshotHarness();
+    const rect=cmd.endsWith('FullPage')?{x:0,y:0,width:1024,height:2400}:{x:10,y:500,width:100,height:50};
+    h.browser.tabs.sendMessage=async()=>({ok:true,result:{viewport:{width:1024,height:768},scrollX:0,scrollY:0,rect}});
+    const fields=cmd.endsWith('Element')?{selector:'#box'}:{};
+    const result=await h.router.dispatch(request(cmd,{tabId:11,scale:0.5,...fields}));
+    assert.deepEqual(result.rect,rect);
+    assert.deepEqual(h.calls.filter(c=>c[0]==='capture'),[['capture',11,{format:'jpeg',quality:70,scale:0.5,rect}]]);
+    assert.ok(!h.calls.some(c=>c[0]==='updateTab'));
+    assert.equal(h.browser.tabs.onUpdated.count(),0);
+  }
+});
+test('rectangular screenshot rejects changed geometry and oversized areas',async()=>{
+  const h=screenshotHarness();
+  let n=0;
+  h.browser.tabs.sendMessage=async()=>({ok:true,result:{viewport:{width:1024,height:768},scrollX:0,scrollY:0,rect:{x:0,y:0,width:100,height:100+(n++)}}});
+  await assert.rejects(h.router.dispatch(request('tabs.screenshotElement',{tabId:11,selector:'#box'})),{code:'SCREENSHOT_TARGET_CHANGED'});
+  const huge=screenshotHarness();
+  huge.browser.tabs.sendMessage=async()=>({ok:true,result:{viewport:{width:1024,height:768},scrollX:0,scrollY:0,rect:{x:0,y:0,width:10000,height:10000}}});
+  await assert.rejects(huge.router.dispatch(request('tabs.screenshotFullPage',{tabId:11})),{code:'SCREENSHOT_VIEWPORT_TOO_LARGE'});
+  assert.equal(huge.calls.filter(c=>c[0]==='capture').length,0);
+});
