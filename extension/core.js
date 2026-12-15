@@ -255,6 +255,9 @@
         case "tabs.setMode":
         case "tabs.approve":
         case "tabs.key":
+        case "tabs.keySequence":
+        case "tabs.hover":
+        case "tabs.focus":
         case "tabs.inspectAt":
         case "tabs.clickAt":
         case "tabs.query":
