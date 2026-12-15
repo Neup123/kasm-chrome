@@ -138,6 +138,49 @@
       return {x:element ? element.scrollLeft : win.scrollX,y:element ? element.scrollTop : win.scrollY};
     }
 
+    function publicReference(raw) {
+      try {
+        if (!raw) return null;
+        const parsed = new URL(raw,doc.baseURI);
+        if (["http:","https:"].includes(parsed.protocol) && !parsed.username && !parsed.password)
+          return (parsed.origin + parsed.pathname).slice(0,2048);
+      } catch (_) {}
+      return null;
+    }
+
+    function pageMetadata() {
+      const root=doc.documentElement, body=doc.body;
+      return {
+        url:publicReference(win.location.href), title:doc.title.slice(0,1024),
+        readyState:doc.readyState, language:(root.lang||"").slice(0,128),
+        contentType:doc.contentType, charset:doc.characterSet,
+        viewport:{width:win.innerWidth,height:win.innerHeight},
+        document:{width:Math.max(win.innerWidth,root.scrollWidth,body?.scrollWidth||0),
+          height:Math.max(win.innerHeight,root.scrollHeight,body?.scrollHeight||0)},
+        scroll:{x:win.scrollX,y:win.scrollY}, devicePixelRatio:win.devicePixelRatio,
+        frameCount:doc.querySelectorAll("iframe,frame").length
+      };
+    }
+
+    function listFrames() {
+      const nodes=doc.querySelectorAll("iframe,frame");
+      const items=[];
+      for(let index=0;index<Math.min(nodes.length,100);index++){
+        const node=nodes[index], rect=node.getBoundingClientRect();
+        // Inspect only the embedding element, never contentWindow/contentDocument.
+        const inline=node.hasAttribute("srcdoc");
+        const style=win.getComputedStyle(node);
+        items.push({index,tag:node.tagName.toLowerCase(),id:(node.id||"").slice(0,256),
+          name:(node.getAttribute("name")||"").slice(0,256),title:(node.getAttribute("title")||"").slice(0,256),
+          src:inline?null:publicReference(node.getAttribute("src")),inline,
+          sandboxed:node.hasAttribute("sandbox"),
+          bbox:{x:rect.x,y:rect.y,width:rect.width,height:rect.height},
+          visible:Boolean(node.getClientRects().length&&rect.width&&rect.height&&style.display!=="none"&&
+            !["hidden","collapse"].includes(style.visibility)&&!node.closest('[hidden],[aria-hidden="true"]'))});
+      }
+      return {items,total:nodes.length,truncated:items.length<nodes.length};
+    }
+
     function listResources(request) {
       const links = request.cmd === "tabs.listLinks";
       const nodes = doc.querySelectorAll(links ? "a[href]" : "img");
@@ -146,15 +189,7 @@
       for (const node of Array.from(nodes).slice(0,100)) {
         // Return only HTTP(S) references, without URL credentials or query/fragment
         // data; never fetch the resource or read inline image payloads.
-        let url = null;
-        try {
-          const raw = links ? node.getAttribute("href") : (node.currentSrc || node.getAttribute("src"));
-          if (raw) {
-            const parsed = new URL(raw,doc.baseURI);
-            if (["http:","https:"].includes(parsed.protocol) && !parsed.username && !parsed.password)
-              url = (parsed.origin + parsed.pathname).slice(0,2048);
-          }
-        } catch (_) {}
+        const url=publicReference(links?node.getAttribute("href"):(node.currentSrc||node.getAttribute("src")));
         const item = links ? {url,text:textOf(node).slice(0,1000)} :
           {url,alt:(node.getAttribute("alt")||"").slice(0,1000),width:node.naturalWidth,height:node.naturalHeight};
         size += JSON.stringify(item).length * 3;
@@ -938,6 +973,8 @@
           case "tabs.waitFor": result = await waitForSelector(request,message); break;
           case "tabs.scrollIntoView": case "tabs.scroll": result = scrollTarget(request,message); break;
           case "tabs.listLinks": case "tabs.listImages": result = listResources(request); break;
+          case "tabs.pageMetadata": result = pageMetadata(); break;
+          case "tabs.listFrames": result = listFrames(); break;
           case "tabs.mapInteractive": result = mapInteractive(); break;
           default: fail("UNKNOWN_DOM_COMMAND", "This command is not a packaged DOM operation.");
         }
