@@ -828,3 +828,38 @@ test('general selector queries return bounded snapshots and redact sensitive fie
     assert.equal(all.result.items[2].value,'4');
   } finally { h.close(); }
 });
+
+test('general wait observes present and absent selectors with document guards', async () => {
+  const h = harness('<p>ready</p>');
+  try {
+    assert.equal((await h.command('tabs.waitFor',{selector:'p',condition:'present'})).result.matched,true);
+    assert.equal((await h.command('tabs.waitFor',{selector:'.missing',condition:'absent'})).result.matched,true);
+    assert.equal((await h.command('tabs.waitFor',{selector:'[',condition:'present'})).error.code,'INVALID_SELECTOR');
+    assert.equal((await h.command('tabs.waitFor',{selector:'p',condition:'present',deadline:999})).error.code,'COMMAND_EXPIRED');
+  } finally { h.close(); }
+});
+test('general scrolling calls the intended DOM target with bounded deltas', async () => {
+  const h = harness('<div id="box"></div>');
+  try {
+    const box=h.document.querySelector('#box');
+    let called;
+    box.scrollIntoView=options=>{called=options;};
+    assert.equal((await h.command('tabs.scrollIntoView',{selector:'#box'})).ok,true);
+    assert.equal(called.block,'center');
+    box.scrollBy=options=>{box.scrollLeft=options.left;box.scrollTop=options.top;};
+    assert.deepEqual((await h.command('tabs.scroll',{selector:'#box',deltaX:3,deltaY:40})).result,{x:3,y:40});
+    assert.equal((await h.command('tabs.scrollIntoView',{selector:'.missing'})).error.code,'ELEMENT_NOT_FOUND');
+  } finally { h.close(); }
+});
+test('general link and image inventories strip URL query and fragment and omit inline payloads', async () => {
+  const h = harness('<a href="/abc?token=x#secret">Link</a><a href="javascript:void(0)">Other</a><img src="/picture.png?q=x" alt="Photo"><img src="data:image/png;base64,abc">');
+  try {
+    const links=(await h.command('tabs.listLinks')).result;
+    assert.equal(links.total,2);
+    assert.deepEqual(links.items,[{url:'https://chatgpt.com/abc',text:'Link'},{url:null,text:'Other'}]);
+    const images=(await h.command('tabs.listImages')).result;
+    assert.equal(images.items[0].url,'https://chatgpt.com/picture.png');
+    assert.equal(images.items[0].alt,'Photo');
+    assert.equal(images.items[1].url,null);
+  } finally { h.close(); }
+});
