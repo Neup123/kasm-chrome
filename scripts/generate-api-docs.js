@@ -23,6 +23,7 @@ const properties = {
   x:{type:'number',minimum:0,maximum:32767,description:'Viewport CSS-pixel x coordinate.'},
   y:{type:'number',minimum:0,maximum:32767,description:'Viewport CSS-pixel y coordinate.'},
   inspectionId:{type:'string',pattern:'^[a-f0-9]{32}$',description:'Single-use inspection ID returned by tabs.inspectAt, valid for 30 seconds in the same document.'},
+  keys:{type:'array',minItems:1,maxItems:16,items:{type:'string',maxLength:64,pattern:KEY_PATTERN}},
   condition:{type:'string',enum:['present','visible','absent','hidden']},
   deltaX:{type:'integer',minimum:-100000,maximum:100000,default:0},
   deltaY:{type:'integer',minimum:-100000,maximum:100000,default:0},
@@ -32,8 +33,9 @@ const schemas=COMMANDS.map(cmd=>{
   const keys=['id','timeoutMs',...(cmd==='containers.list'?[]:['container']),...FIELDS[cmd]];
   const required=['cmd',...(cmd==='containers.list'?[]:['container'])];
   for(const key of ['tabId','url','text','probe','effort','mode','key','x','y','inspectionId']) if(FIELDS[cmd].includes(key)) required.push(key);
-  if(['tabs.click','tabs.type','tabs.query','tabs.queryAll','tabs.waitFor','tabs.scrollIntoView'].includes(cmd)) required.push('selector');
+  if(['tabs.click','tabs.type','tabs.query','tabs.queryAll','tabs.waitFor','tabs.scrollIntoView','tabs.hover','tabs.focus'].includes(cmd)) required.push('selector');
   if(cmd==='tabs.waitFor') required.push('condition');
+  if(cmd==='tabs.keySequence') required.push('keys');
   const schema={type:'object',additionalProperties:false,properties:{cmd:{const:cmd},...Object.fromEntries(keys.map(k=>[k,properties[k]]))},required};
   if(cmd==='tabs.eval') schema.allOf=[{if:{properties:{probe:{const:'elements'}}},then:{required:['selector']}}];
   return schema;
