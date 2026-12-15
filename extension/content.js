@@ -112,6 +112,58 @@
       return {items,total:elements.length,truncated:items.length<elements.length};
     }
 
+    async function waitForSelector(request,message) {
+      // The existing guarded polling helper bounds each wait to 1.8 seconds.
+      return waitFor(message, () => {
+        const matches = queryElements({...request,cmd:"tabs.queryAll"});
+        const any = matches.total > 0;
+        const shown = matches.items.some(item => item.visible);
+        // A truncated inventory cannot prove that all matches are hidden.
+        const satisfied = {present:any,absent:!any,visible:shown,hidden:!shown && !matches.truncated}[request.condition];
+        return satisfied ? {matched:true,condition:request.condition,total:matches.total} : null;
+      }, "WAIT_TIMEOUT", "The requested selector condition was not observed.");
+    }
+
+    function scrollTarget(request,message) {
+      const element = request.selector ? selectOne(request.selector) : null;
+      if (element && !element.isConnected) fail("ELEMENT_DETACHED","The scroll target detached.");
+      guard(message);
+      if (request.cmd === "tabs.scrollIntoView") {
+        element.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+        const r = element.getBoundingClientRect();
+        return {bbox:{x:r.x,y:r.y,width:r.width,height:r.height}};
+      }
+      const target = element || win;
+      target.scrollBy({left:request.deltaX,top:request.deltaY,behavior:"instant"});
+      return {x:element ? element.scrollLeft : win.scrollX,y:element ? element.scrollTop : win.scrollY};
+    }
+
+    function listResources(request) {
+      const links = request.cmd === "tabs.listLinks";
+      const nodes = doc.querySelectorAll(links ? "a[href]" : "img");
+      const items = [];
+      let size = 0;
+      for (const node of Array.from(nodes).slice(0,100)) {
+        // Return only HTTP(S) references, without URL credentials or query/fragment
+        // data; never fetch the resource or read inline image payloads.
+        let url = null;
+        try {
+          const raw = links ? node.getAttribute("href") : (node.currentSrc || node.getAttribute("src"));
+          if (raw) {
+            const parsed = new URL(raw,doc.baseURI);
+            if (["http:","https:"].includes(parsed.protocol) && !parsed.username && !parsed.password)
+              url = (parsed.origin + parsed.pathname).slice(0,2048);
+          }
+        } catch (_) {}
+        const item = links ? {url,text:textOf(node).slice(0,1000)} :
+          {url,alt:(node.getAttribute("alt")||"").slice(0,1000),width:node.naturalWidth,height:node.naturalHeight};
+        size += JSON.stringify(item).length * 3;
+        if (size > 400000) break;
+        items.push(item);
+      }
+      return {items,total:nodes.length,truncated:items.length<nodes.length};
+    }
+
     function readText(request) {
       const element = request.selector ? selectOne(request.selector) : doc.body;
       const text = element ? textOf(element) : "";
@@ -819,6 +871,9 @@
           case "tabs.inspectAt": result = inspectAt(request); break;
           case "tabs.clickAt": result = clickAt(request,message); break;
           case "tabs.query": case "tabs.queryAll": result = queryElements(request); break;
+          case "tabs.waitFor": result = await waitForSelector(request,message); break;
+          case "tabs.scrollIntoView": case "tabs.scroll": result = scrollTarget(request,message); break;
+          case "tabs.listLinks": case "tabs.listImages": result = listResources(request); break;
           case "tabs.mapInteractive": result = mapInteractive(); break;
           default: fail("UNKNOWN_DOM_COMMAND", "This command is not a packaged DOM operation.");
         }
