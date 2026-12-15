@@ -18,7 +18,7 @@
   const COMMANDS = Object.freeze([
     'containers.ensure', 'containers.list', 'tabs.create', 'tabs.navigate',
     'tabs.close', 'tabs.list', 'tabs.readText', 'tabs.eval', 'tabs.click', 'tabs.type',
-    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.scroll', 'tabs.listLinks', 'tabs.listImages'
+    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.scroll', 'tabs.listLinks', 'tabs.listImages', 'tabs.hover', 'tabs.focus', 'tabs.keySequence'
   ]);
   const COLORS = Object.freeze(['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar']);
   const ICONS = Object.freeze(['fingerprint', 'briefcase', 'dollar', 'cart', 'circle', 'gift', 'vacation', 'food']);
@@ -26,7 +26,7 @@
   const EFFORTS = Object.freeze(['Low', 'Medium', 'High']);
   const MODES = Object.freeze(['Chat', 'Work']);
   const SCREENSHOT_SCALES = Object.freeze([0.25, 0.5, 0.75, 1]);
-  const KEY_PATTERN = '^(?:(?:Ctrl|Alt|Shift|Meta)\\+)*(?:Escape|Enter|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Tab|Backspace|Delete|Home|End|PageUp|PageDown|[A-Z0-9])$';
+  const KEY_PATTERN = '^(?:(?:Ctrl|Alt|Shift|Meta)\\+)*(?:Escape|Enter|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Tab|Backspace|Delete|Home|End|PageUp|PageDown|Space|Insert|[A-Z0-9])$';
   const SERVICE_PATTERN = '^[A-Za-z0-9][A-Za-z0-9 ._&-]{0,79}$';
   const COMMON_FIELDS = ['id', 'cmd', 'container', 'deadline', 'timeoutMs'];
   const FIELDS = Object.freeze({
@@ -40,11 +40,12 @@
     'tabs.setEffort': ['tabId', 'effort'],
     'tabs.getMode': ['tabId'], 'tabs.setMode': ['tabId', 'mode'],
     'tabs.screenshot': ['tabId', 'scale'], 'tabs.approve': ['tabId', 'service'],
-    'tabs.key': ['tabId', 'key'],
+    'tabs.key': ['tabId', 'key', 'selector'],
     'tabs.inspectAt': ['tabId', 'x', 'y'], 'tabs.clickAt': ['tabId', 'x', 'y', 'inspectionId'],
     'tabs.mapInteractive': ['tabId'], 'tabs.query': ['tabId','selector'], 'tabs.queryAll': ['tabId','selector'],
     'tabs.waitFor': ['tabId','selector','condition'], 'tabs.scrollIntoView': ['tabId','selector'],
-    'tabs.scroll': ['tabId','selector','deltaX','deltaY'], 'tabs.listLinks': ['tabId'], 'tabs.listImages': ['tabId']
+    'tabs.scroll': ['tabId','selector','deltaX','deltaY'], 'tabs.listLinks': ['tabId'], 'tabs.listImages': ['tabId'],
+    'tabs.hover': ['tabId','selector'], 'tabs.focus': ['tabId','selector'], 'tabs.keySequence': ['tabId','selector','keys']
   });
 
   class ProtocolError extends Error {
@@ -110,7 +111,7 @@
       }
     }
     if (input.selector !== undefined) result.selector = string(input.selector, 'selector', LIMITS.maxSelectorLength, false);
-    if (['tabs.click', 'tabs.type', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView'].includes(input.cmd) || (input.cmd === 'tabs.eval' && input.probe === 'elements')) {
+    if (['tabs.click', 'tabs.type', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.hover', 'tabs.focus'].includes(input.cmd) || (input.cmd === 'tabs.eval' && input.probe === 'elements')) {
       if (!result.selector) fail('INVALID_COMMAND', 'selector is required.');
     }
     if (input.cmd === 'tabs.waitFor') {
@@ -150,14 +151,19 @@
         fail('INVALID_COMMAND', 'service must be the exact bounded service name.');
       result.service = input.service;
     }
-    if (input.cmd === 'tabs.key') {
-      if (typeof input.key !== 'string' || input.key.length > 64 || !new RegExp(KEY_PATTERN).test(input.key))
+    function validateKey(key) {
+      if (typeof key !== 'string' || key.length > 64 || !new RegExp(KEY_PATTERN).test(key))
         fail('INVALID_COMMAND', 'Unsupported key or shortcut.');
-      const parts = input.key.split('+');
+      const parts = key.split('+');
       const modifiers = parts.slice(0, -1);
       if (new Set(modifiers).size !== modifiers.length || (/^[A-Z0-9]$/.test(parts.at(-1)) && !modifiers.length))
         fail('INVALID_COMMAND', 'Use a named key or a modified letter/digit without repeated modifiers.');
-      result.key = input.key;
+      return key;
+    }
+    if (input.cmd === 'tabs.key') result.key = validateKey(input.key);
+    if (input.cmd === 'tabs.keySequence') {
+      if (!Array.isArray(input.keys) || input.keys.length < 1 || input.keys.length > 16) fail('INVALID_COMMAND','Provide 1 to 16 supported key chords.');
+      result.keys = input.keys.map(validateKey);
     }
     if (input.cmd === 'tabs.inspectAt' || input.cmd === 'tabs.clickAt') {
       for (const key of ['x','y']) {
