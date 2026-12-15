@@ -316,7 +316,31 @@ grep -q 'PLANNED STOP REFUSED' "$tmp/planned-refusal"
 test "$boot_before" = "$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "$browser")"
 docker exec --user 1000:1000 "$browser" sh -c 'd=$(cat /tmp/kasm-firefox-shutdown-current); test "$(cat "$d/hold")" = synthetic; test ! -e "$d/exit"; rm "$d/hold"'
 echo 'PASS: duplicate planned shutdown refused; container boot unchanged'
+# CI-only TLS termination; no published ports, no changes to either application image.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
+  -addext 'subjectAltName=IP:127.0.0.1' -keyout "$tmp/tls-key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
+sudo chown 1000:1000 "$tmp/tls-key.pem"
+sudo chmod 0400 "$tmp/tls-key.pem"
+chmod 0644 "$tmp/cert.pem"
+# Mount only fixture files, not browser credentials or profile data.
+run_python_probe() {
+  local phase="$1"
+  local receipt_mount=()
+  if [ "$phase" = after ]; then
+    receipt_mount=(--mount "type=bind,src=$tmp/python-probe-before.json,dst=/fixture/python-probe-before.json,readonly")
+  fi
+  docker run --rm --network "$network" --user 1000:1000 --env CI=true \
+    --entrypoint python3 \
+    --mount "type=bind,src=$PWD/scripts,dst=/source,readonly" \
+    --mount "type=bind,src=$tmp/key,dst=/fixture/key,readonly" \
+    --mount "type=bind,src=$tmp/cert.pem,dst=/fixture/cert.pem,readonly" \
+    --mount "type=bind,src=$tmp/tls-key.pem,dst=/fixture/tls-key.pem,readonly" \
+    "${receipt_mount[@]}" "$prefix-firefox" /source/ci-acceptance-probe.py "$phase" "$version"
+}
 docker exec -i "$driver" node - "$version" --prepare-planned-shutdown < scripts/esr-smoke.js
+run_python_probe before > "$tmp/python-probe-before.json"
+chmod 0644 "$tmp/python-probe-before.json"
+echo 'PASS: actual Python HTTPS acceptance-before against native Firefox'
 # No artificial sleep between marker write and normal window close.
 bash scripts/planned-stop-esr.sh "$browser_id" | tee "$tmp/planned-shutdown"
 grep -q '^SHUTDOWN VERIFIED {' "$tmp/planned-shutdown"
@@ -345,6 +369,8 @@ docker run -d --name "$browser" --network "$network" --shm-size=512m \
   --mount "type=volume,src=$volume,dst=/home/kasm-user" \
   --mount "type=bind,src=$tmp/managed,dst=/usr/lib/mozilla/managed-storage/kasm-agent@chabad.gr.json,readonly" \
   "$prefix-firefox"
+run_python_probe after > "$tmp/python-probe-after.json"
+echo 'PASS: actual Python HTTPS acceptance-after rejects retained ID and accepts fresh read after dual recreation'
 docker exec -i "$driver" node - "$version" --after-restart --after-planned-shutdown "${shot_args[@]}" < scripts/esr-smoke.js
 verify_unsigned_install browser-restart
 if [ -n "${RUNNER_TEMP:-}" ]; then
