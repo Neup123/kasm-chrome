@@ -257,6 +257,8 @@
         case "tabs.key":
         case "tabs.inspectAt":
         case "tabs.clickAt":
+        case "tabs.query":
+        case "tabs.queryAll":
         case "tabs.mapInteractive":
           return domCommand(request, identity, isCurrent);
         case "tabs.screenshot":
