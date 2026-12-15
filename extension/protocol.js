@@ -18,7 +18,7 @@
   const COMMANDS = Object.freeze([
     'containers.ensure', 'containers.list', 'tabs.create', 'tabs.navigate',
     'tabs.close', 'tabs.list', 'tabs.readText', 'tabs.eval', 'tabs.click', 'tabs.type',
-    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.scroll', 'tabs.listLinks', 'tabs.listImages', 'tabs.hover', 'tabs.focus', 'tabs.keySequence'
+    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.scroll', 'tabs.listLinks', 'tabs.listImages', 'tabs.hover', 'tabs.focus', 'tabs.keySequence', 'tabs.screenshotFullPage', 'tabs.screenshotElement'
   ]);
   const COLORS = Object.freeze(['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar']);
   const ICONS = Object.freeze(['fingerprint', 'briefcase', 'dollar', 'cart', 'circle', 'gift', 'vacation', 'food']);
@@ -39,7 +39,7 @@
     'tabs.type': ['tabId', 'selector', 'text', 'clear'],
     'tabs.setEffort': ['tabId', 'effort'],
     'tabs.getMode': ['tabId'], 'tabs.setMode': ['tabId', 'mode'],
-    'tabs.screenshot': ['tabId', 'scale'], 'tabs.approve': ['tabId', 'service'],
+    'tabs.screenshot': ['tabId', 'scale'], 'tabs.screenshotFullPage': ['tabId','scale'], 'tabs.screenshotElement': ['tabId','selector','scale'], 'tabs.approve': ['tabId', 'service'],
     'tabs.key': ['tabId', 'key', 'selector'],
     'tabs.inspectAt': ['tabId', 'x', 'y'], 'tabs.clickAt': ['tabId', 'x', 'y', 'inspectionId'],
     'tabs.mapInteractive': ['tabId'], 'tabs.query': ['tabId','selector'], 'tabs.queryAll': ['tabId','selector'],
@@ -111,7 +111,7 @@
       }
     }
     if (input.selector !== undefined) result.selector = string(input.selector, 'selector', LIMITS.maxSelectorLength, false);
-    if (['tabs.click', 'tabs.type', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.hover', 'tabs.focus'].includes(input.cmd) || (input.cmd === 'tabs.eval' && input.probe === 'elements')) {
+    if (['tabs.click', 'tabs.type', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.hover', 'tabs.focus', 'tabs.screenshotElement'].includes(input.cmd) || (input.cmd === 'tabs.eval' && input.probe === 'elements')) {
       if (!result.selector) fail('INVALID_COMMAND', 'selector is required.');
     }
     if (input.cmd === 'tabs.waitFor') {
@@ -142,7 +142,7 @@
       if (!MODES.includes(input.mode)) fail('INVALID_COMMAND', 'mode must be Chat or Work.');
       result.mode = input.mode;
     }
-    if (input.cmd === 'tabs.screenshot' && input.scale !== undefined) {
+    if (['tabs.screenshot','tabs.screenshotFullPage','tabs.screenshotElement'].includes(input.cmd) && input.scale !== undefined) {
       if (!SCREENSHOT_SCALES.includes(input.scale)) fail('INVALID_COMMAND', 'Unsupported screenshot scale.');
       result.scale = input.scale;
     }
