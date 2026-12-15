@@ -96,6 +96,19 @@ def main():
             time.sleep(1)
         else:
             raise RuntimeError('Native Firefox bridge did not become ready')
+        # Exercise the actual readiness gate through HTTPS on both sides
+        # of recreation. No command dispatch is necessary for either result.
+        ledger = status['ledger']
+        remaining = ledger['capacity'] - ledger['used']
+        assert remaining > 0
+        assert cli('readiness', '--minimum-remaining', str(remaining))['result'] == status
+        refused = invoke('readiness', '--minimum-remaining', str(remaining + 1))
+        assert refused.returncode == 1
+        assert json.loads(refused.stdout)['result'] == status
+        assert 'Ledger headroom is below the requested minimum' in refused.stderr
+        assert cli('status')['result']['ledger'] == ledger
+        print('PASS: actual Python readiness gate checks exact headroom without consuming ledger; phase=' + phase,
+              file=sys.stderr)
         if phase == 'before':
             # Real HTTPS negative controls: an untrusted certificate and an
             # incorrect API key must both fail without consuming ledger IDs.
