@@ -74,6 +74,20 @@ class ProbeFailure(ValueError):
     """Only fixed, locally authored diagnostic messages may be exposed."""
 
 
+def valid_ledger_diagnostics(ledger):
+    """Validate the existing driver status contract without changing query exit semantics."""
+    if not isinstance(ledger, dict):
+        return False
+    capacity, used, state = ledger.get('capacity'), ledger.get('used'), ledger.get('state')
+    if type(capacity) is not int or capacity < 1:
+        return False
+    if state == 'unavailable':
+        return 'used' in ledger and used is None
+    if type(used) is not int or used < 0:
+        return False
+    return (state == 'available' and used < capacity) or (state == 'full' and used >= capacity)
+
+
 def require_probe(condition, message):
     if not condition:
         raise ProbeFailure(message)
@@ -94,9 +108,7 @@ def acceptance_probe(request, phase, probe_id, version, expected_used):
                       and bridge.get('extensionVersion') == version, 'Bridge not ready or version differs')
         require_probe(type(result.get('pendingCommands')) is int
                       and result['pendingCommands'] == 0, 'Pending commands or invalid count')
-        require_probe(isinstance(ledger, dict) and ledger.get('state') == 'available'
-                      and type(ledger.get('used')) is int and type(ledger.get('capacity')) is int
-                      and 0 <= ledger['used'] < ledger['capacity'], 'Ledger not available or invalid counters')
+        require_probe(valid_ledger_diagnostics(ledger) and ledger['state'] == 'available', 'Ledger not available or invalid counters')
         return ledger['used'], ledger['capacity']
 
     def command(request_id, duplicate=False):
@@ -191,13 +203,14 @@ def main():
             print(UNKNOWN_OUTCOME, file=sys.stderr)
         elif args.operation == 'status' and status == 200:
             ledger = result['result'].get('ledger')
-            if isinstance(ledger, dict):
-                if ledger.get('state') == 'full':
-                    print('Ledger full. Stop new commands; arrange a capacity review. Do not delete the ledger.', file=sys.stderr)
-                elif ledger.get('state') == 'unavailable':
-                    print('Ledger unavailable. Stop new commands; investigate the existing volume. Do not reset it.', file=sys.stderr)
             if not isinstance(ledger, dict):
                 print('Ledger diagnostics missing; durable replay protection is not confirmed.', file=sys.stderr)
+            elif not valid_ledger_diagnostics(ledger):
+                print('Ledger diagnostics invalid. Stop new commands; durable replay protection is not confirmed.', file=sys.stderr)
+            elif ledger['state'] == 'full':
+                print('Ledger full. Stop new commands; arrange a capacity review. Do not delete the ledger.', file=sys.stderr)
+            elif ledger['state'] == 'unavailable':
+                print('Ledger unavailable. Stop new commands; investigate the existing volume. Do not reset it.', file=sys.stderr)
         return 0 if status == 200 and result.get('ok', True) else 1
     except (KeyError, OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         if attempted and args.operation == 'command':

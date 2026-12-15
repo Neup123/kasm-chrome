@@ -253,5 +253,40 @@ class ClientTests(unittest.TestCase):
         self.assertEqual((code,calls),(1,1))
         self.assertNotIn("private-value",out+err)
 
+    def test_inconsistent_ledger_status_warns_without_changing_query_semantics(self):
+        for ledger in (
+            {}, {"state":"unknown","used":0,"capacity":100},
+            {"state":"available","used":100,"capacity":100},
+            {"state":"available","used":True,"capacity":100},
+            {"state":"available","used":0,"capacity":False},
+            {"state":"full","used":99,"capacity":100},
+            {"state":"unavailable","used":0,"capacity":100},
+            {"state":"unavailable","capacity":100},
+            {"state":"available","used":-1,"capacity":100},
+        ):
+            with self.subTest(ledger=ledger):
+                reply = {"ok":True,"result":{"ledger":ledger}}
+                code,out,err,calls = self.invoke(None,lambda *a, **kw: Response(reply),operation="status")
+                self.assertEqual((code,calls),(0,1))
+                self.assertEqual(json.loads(out),reply)
+                self.assertIn("Ledger diagnostics invalid",err)
+
+    def test_valid_ledger_status_preserves_capacity_semantics(self):
+        for ledger, warning in (
+            ({"state":"available","used":0,"capacity":100},""),
+            ({"state":"full","used":100,"capacity":100},"Ledger full"),
+            ({"state":"full","used":101,"capacity":100},"Ledger full"),
+            ({"state":"unavailable","used":None,"capacity":100},"Ledger unavailable"),
+        ):
+            with self.subTest(ledger=ledger):
+                reply = {"ok":True,"result":{"ledger":ledger}}
+                code,out,err,calls = self.invoke(None,lambda *a, **kw: Response(reply),operation="status")
+                self.assertEqual((code,calls),(0,1))
+                self.assertEqual(json.loads(out),reply)
+                if warning:
+                    self.assertIn(warning,err)
+                else:
+                    self.assertEqual(err,"")
+
 if __name__ == "__main__":
     unittest.main()
