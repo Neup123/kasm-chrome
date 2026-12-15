@@ -78,6 +78,40 @@
       return result;
     }
 
+    function queryElements(request) {
+      let elements;
+      try { elements = doc.querySelectorAll(request.selector); }
+      catch (_) { fail("INVALID_SELECTOR", "The CSS selector is invalid."); }
+      const snapshot = element => {
+        const rect = element.getBoundingClientRect();
+        const style = win.getComputedStyle(element);
+        const sensitive = sensitiveField(element) || element.matches('input[type="hidden"]');
+        const result = describe(element);
+        if (sensitive) { delete result.value; result.text = ""; }
+        else if (typeof element.value === "string") result.value = element.value.slice(0,1000);
+        if (typeof result.value === "string") result.value = result.value.slice(0,1000);
+        result.attributes = {};
+        for (const name of ["id","class","name","type","role","title","alt","aria-label","aria-checked","aria-expanded","aria-selected","aria-disabled","aria-valuemin","aria-valuemax","aria-valuenow","aria-valuetext","min","max","step"]) {
+          const value = element.getAttribute(name);
+          if (value !== null) result.attributes[name] = value.slice(0,256);
+        }
+        result.bbox = {x:rect.x,y:rect.y,width:rect.width,height:rect.height};
+        result.visible = Boolean(element.getClientRects().length && rect.width && rect.height && style.display !== "none" && !["hidden","collapse"].includes(style.visibility) && !element.closest('[hidden],[aria-hidden="true"]'));
+        result.state = {checked: typeof element.checked === "boolean" ? element.checked : null, selected: typeof element.selected === "boolean" ? element.selected : null, disabled: Boolean(element.disabled || element.matches(":disabled") || element.getAttribute("aria-disabled")==="true"), focused: doc.activeElement===element, readOnly:Boolean(element.readOnly)};
+        return result;
+      };
+      if (request.cmd === "tabs.query") return elements.length ? snapshot(elements[0]) : null;
+      const items = [];
+      let size = 0;
+      for (const element of Array.from(elements).slice(0,100)) {
+        const item = snapshot(element);
+        size += JSON.stringify(item).length * 3;
+        if (size > 400000) break;
+        items.push(item);
+      }
+      return {items,total:elements.length,truncated:items.length<elements.length};
+    }
+
     function readText(request) {
       const element = request.selector ? selectOne(request.selector) : doc.body;
       const text = element ? textOf(element) : "";
@@ -784,6 +818,7 @@
           case "tabs.key": result = key(request, message); break;
           case "tabs.inspectAt": result = inspectAt(request); break;
           case "tabs.clickAt": result = clickAt(request,message); break;
+          case "tabs.query": case "tabs.queryAll": result = queryElements(request); break;
           case "tabs.mapInteractive": result = mapInteractive(); break;
           default: fail("UNKNOWN_DOM_COMMAND", "This command is not a packaged DOM operation.");
         }
