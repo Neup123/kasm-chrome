@@ -869,6 +869,92 @@
               "container",
               "tabId"
             ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cmd": {
+                "const": "tabs.query"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "description": "Unique request ID; generated when omitted. Accepted IDs are durably reserved before dispatch and never automatically expired. Use a caller-generated ID for mutations; inspect ambiguous outcomes, never retry under another ID."
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 60000,
+                "default": 15000
+              },
+              "container": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "Exact, unambiguous Firefox contextual-identity name."
+              },
+              "tabId": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "selector": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Standard CSS selector; actions require exactly one match."
+              }
+            },
+            "required": [
+              "cmd",
+              "container",
+              "tabId",
+              "selector"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cmd": {
+                "const": "tabs.queryAll"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "description": "Unique request ID; generated when omitted. Accepted IDs are durably reserved before dispatch and never automatically expired. Use a caller-generated ID for mutations; inspect ambiguous outcomes, never retry under another ID."
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 60000,
+                "default": 15000
+              },
+              "container": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "Exact, unambiguous Firefox contextual-identity name."
+              },
+              "tabId": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "selector": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Standard CSS selector; actions require exactly one match."
+              }
+            },
+            "required": [
+              "cmd",
+              "container",
+              "tabId",
+              "selector"
+            ]
           }
         ]
       }
