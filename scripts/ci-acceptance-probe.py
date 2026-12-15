@@ -74,9 +74,12 @@ def main():
                DRIVER_API_KEY_FILE=str(root / 'key'), SSL_CERT_FILE=str(root / 'cert.pem'),
                NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
 
+    def invoke(*args, environment=None):
+        return subprocess.run([sys.executable, '/source/client.py', *args], env=env if environment is None else environment,
+                              capture_output=True, text=True, timeout=90)
+
     def cli(*args):
-        result = subprocess.run([sys.executable, '/source/client.py', *args], env=env,
-                                capture_output=True, text=True, timeout=90)
+        result = invoke(*args)
         if result.returncode:
             raise RuntimeError('Actual Python CLI failed: ' + result.stderr.strip())
         return json.loads(result.stdout)
@@ -94,6 +97,34 @@ def main():
         else:
             raise RuntimeError('Native Firefox bridge did not become ready')
         if phase == 'before':
+            # Real HTTPS negative controls: an untrusted certificate and an
+            # incorrect API key must both fail without consuming ledger IDs.
+            untrusted = dict(env)
+            untrusted.pop('SSL_CERT_FILE', None)
+            untrusted.pop('SSL_CERT_DIR', None)
+            bad_tls = invoke('status', environment=untrusted)
+            assert bad_tls.returncode == 1 and not bad_tls.stdout.strip()
+            wrong_key_path = '/tmp/ci-acceptance-invalid-key-' + uuid.uuid4().hex
+            try:
+                fd = os.open(wrong_key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, 'w') as stream:
+                    stream.write(uuid.uuid4().hex)
+                denied = invoke('status', environment=dict(env, DRIVER_API_KEY_FILE=wrong_key_path))
+                assert denied.returncode == 1
+                rejection = json.loads(denied.stdout)
+                assert rejection['ok'] is False and rejection['error']['code'] == 'UNAUTHORIZED'
+            finally:
+                Path(wrong_key_path).unlink(missing_ok=True)
+            assert cli('status')['result']['ledger'] == status['ledger']
+            print('PASS: actual Python CLI refuses untrusted TLS and wrong API key; ledger unchanged', file=sys.stderr)
+            # A deliberately incorrect baseline must refuse before dispatch.
+            invalid = invoke('acceptance-before', '--probe-id', str(uuid.uuid4()),
+                             '--expected-version', version, '--expected-used',
+                             str(status['ledger']['used'] + 1))
+            assert invalid.returncode == 1 and not invalid.stdout.strip()
+            assert 'Unexpected ledger baseline' in invalid.stderr
+            assert cli('status')['result']['ledger'] == status['ledger']
+            print('PASS: actual Python CLI refuses incorrect baseline; ledger unchanged', file=sys.stderr)
             probe_id = str(uuid.uuid4())
             used = status['ledger']['used']
         else:
