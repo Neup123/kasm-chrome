@@ -167,7 +167,12 @@
         const scale=request.scale??1;
         if (!validScreenshotContext(context))
           throw new AgentError("SCREENSHOT_VIEWPORT_UNKNOWN","The document did not return valid viewport geometry.");
-        if (context.viewport.width*context.viewport.height*scale*scale>16000000)
+        const rectangular=request.cmd!=="tabs.screenshot";
+        const validRect=r=>r&&["x","y","width","height"].every(k=>Number.isSafeInteger(r[k]))&&r.x>=0&&r.y>=0&&r.width>0&&r.height>0&&r.x+r.width<=100000&&r.y+r.height<=100000;
+        if (rectangular&&!validRect(context.rect))
+          throw new AgentError("SCREENSHOT_RECT_UNKNOWN","The capture rectangle is invalid or exceeds document limits.");
+        const area=rectangular?context.rect:context.viewport;
+        if (area.width*area.height*scale*scale>16000000 || area.width*scale>32767 || area.height*scale>32767)
           throw new AgentError("SCREENSHOT_VIEWPORT_TOO_LARGE","Request a smaller supported scale.");
         checkScreenshotTarget(await targetTab(request,identity),initial);
         watch.check();
@@ -176,7 +181,7 @@
         try {
           // Native API is bound to the explicit tab ID, never the active
           // window or another tab. Firefox requires <all_urls> for this API.
-          dataUrl=await browser.tabs.captureTab(initial.id,{format:"jpeg",quality:70,scale});
+          dataUrl=await browser.tabs.captureTab(initial.id,{format:"jpeg",quality:70,scale,...(rectangular?{rect:context.rect}:{})});
         } catch (_) {
           throw new AgentError("SCREENSHOT_CAPTURE_FAILED","Native capture failed; verify the loaded tab and installed permission.");
         }
@@ -185,7 +190,8 @@
         checkScreenshotTarget(await targetTab(request,identity),initial);
         const after=await sendBoundDom(request,before,binding,isCurrent);
         if (!validScreenshotContext(after)||context.viewport.width!==after.viewport.width||
-            context.viewport.height!==after.viewport.height||context.scrollX!==after.scrollX||context.scrollY!==after.scrollY)
+            context.viewport.height!==after.viewport.height||context.scrollX!==after.scrollX||context.scrollY!==after.scrollY||
+            (rectangular&&(!validRect(after.rect)||["x","y","width","height"].some(k=>context.rect[k]!==after.rect[k]))))
           throw new AgentError("SCREENSHOT_TARGET_CHANGED","The viewport changed during capture; no image was returned.");
         checkScreenshotTarget(await targetTab(request,identity),initial);
         watch.check();
@@ -196,7 +202,7 @@
           throw new AgentError("SCREENSHOT_TOO_LARGE","The image exceeds the reply limit; request a smaller supported scale.");
         if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(dataUrl))
           throw new AgentError("SCREENSHOT_INVALID_IMAGE","Native capture did not return a JPEG data URL.");
-        return {mimeType:"image/jpeg",dataUrl,viewport:context.viewport,scale};
+        return {mimeType:"image/jpeg",dataUrl,viewport:context.viewport,scale,...(rectangular?{rect:context.rect}:{})};
       } finally { watch.close(); }
     }
 
@@ -269,6 +275,8 @@
         case "tabs.listImages":
         case "tabs.mapInteractive":
           return domCommand(request, identity, isCurrent);
+        case "tabs.screenshotFullPage":
+        case "tabs.screenshotElement":
         case "tabs.screenshot":
           return screenshot(request,identity,isCurrent);
         default:
