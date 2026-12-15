@@ -116,7 +116,7 @@ class ClientTests(unittest.TestCase):
         code, out, err, calls = self.invoke(None,lambda *a, **kwargs: Response(reply),operation="status")
         self.assertEqual((code,calls),(0,1))
         self.assertEqual(json.loads(out),reply)
-        self.assertEqual(err,"")
+        self.assertIn("Ledger full",err)
 
 
     def test_acceptance_before_and_after_shared_transport(self):
@@ -183,6 +183,44 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.acceptance_probe(request,"after",probe,"0.1.4",1)
         self.assertEqual(request.call_count,3)
+
+    def test_supplied_id_logged_before_dispatch_and_escaped(self):
+        identifier = "known-id\\nforged-line"
+        def respond(req, timeout):
+            self.assertIn(json.dumps(identifier), client.sys.stderr.getvalue())
+            self.assertEqual(json.loads(req.data)["id"], identifier)
+            raise urllib.error.URLError("synthetic transport failure")
+        code, out, err, calls = self.invoke({"cmd":"containers.list","id":identifier},respond)
+        self.assertEqual((code,calls),(1,1))
+        self.assertIn("outcome may be unknown",err)
+
+    def test_unexpected_error_codes_never_imply_safe_retry(self):
+        for status in (400,401,403,404,429,499,500,502,504):
+            reply = {"ok":False,"id":"known-id","error":{"code":"UNKNOWN"}}
+            code,out,err,calls = self.invoke({"cmd":"containers.list","id":"known-id"},
+                lambda *a, **kw: Response(reply,status))
+            self.assertEqual((code,calls),(1,1))
+            self.assertEqual(json.loads(out),reply)
+            self.assertIn("do not retry under a new ID",err)
+
+    def test_error_with_success_http_status_fails_closed(self):
+        reply = {"ok":False,"id":"known-id","error":{"code":"UNKNOWN"}}
+        code,out,err,calls = self.invoke({"cmd":"containers.list","id":"known-id"},
+            lambda *a, **kw: Response(reply,200))
+        self.assertEqual((code,calls),(1,1))
+        self.assertEqual(out,"")
+        self.assertIn("outcome may be unknown",err)
+
+    def test_unavailable_or_missing_ledger_diagnostics_warn(self):
+        for result, warning in (
+            ({"ledger":{"state":"unavailable","used":None,"capacity":2}},"Ledger unavailable"),
+            ({},"Ledger diagnostics missing"),
+        ):
+            reply = {"ok":True,"result":result}
+            code,out,err,calls = self.invoke(None,lambda *a, **kw: Response(reply),operation="status")
+            self.assertEqual((code,calls),(0,1))
+            self.assertEqual(json.loads(out),reply)
+            self.assertIn(warning,err)
 
 if __name__ == "__main__":
     unittest.main()

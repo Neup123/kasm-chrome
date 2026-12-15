@@ -517,3 +517,5 @@ ID and summary privately. On failure keep clients quiesced and reconcile;
 do not generate replacement IDs blindly. This check does not itself restart
 containers, verify actual mounts, prove browser session continuity or prove
 real ChatGPT effects. Independent runtime inspection remains required.
+
+The CLI prints the supplied or generated request ID before dispatch, escaping control characters. Every non-success command reply is conservatively treated as potentially ambiguous, even if a particular driver rejection was pre-dispatch: intermediaries may return unexpected errors. A failure envelope with HTTP 2xx is invalid. No automatic retry is performed. Status queries preserve their diagnostic exit semantics and JSON output; stderr distinguishes full, unavailable, and missing ledger diagnostics. Stop new commands on these warnings, preserve existing history, and investigate before resuming. No driver protocol or persisted state transition changes.

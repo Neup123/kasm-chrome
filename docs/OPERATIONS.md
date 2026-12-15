@@ -169,3 +169,5 @@ set the opt-in to zero for future deployments. Never enable it to repair missing
 or corrupt history. See [First-start ledger bootstrap](DEPLOYMENT.md#first-start-ledger-bootstrap).
 
 For controlled cutovers use the [read-only browser acceptance checker](DEPLOYMENT.md#read-only-browser-acceptance-checker). It consumes one ledger entry per successful phase, never mutates browser tabs, and requires quiesced clients.
+
+The CLI prints the supplied or generated request ID before dispatch, escaping control characters. Every non-success command reply is conservatively treated as potentially ambiguous, even if a particular driver rejection was pre-dispatch: intermediaries may return unexpected errors. A failure envelope with HTTP 2xx is invalid. No automatic retry is performed. Status queries preserve their diagnostic exit semantics and JSON output; stderr distinguishes full, unavailable, and missing ledger diagnostics. Stop new commands on these warnings, preserve existing history, and investigate before resuming. No driver protocol or persisted state transition changes.

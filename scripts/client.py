@@ -17,6 +17,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # Never forward the API key to a redirect target.
 
 
+UNKNOWN_OUTCOME = 'Command outcome may be unknown. Inspect actual state; do not retry under a new ID.'
+
+
 class UnexpectedRedirect(ValueError):
     pass
 
@@ -58,7 +61,7 @@ def exchange(base, key, operation, body=None):
         if result['ok']:
             if status != 200 or result.get('id') != body['id'] or 'result' not in result:
                 raise ValueError('API returned an uncorrelated command response.')
-        elif (result.get('id') not in (None, body['id']) or
+        elif (not 400 <= status <= 599 or result.get('id') not in (None, body['id']) or
               not isinstance(result.get('error'), dict)):
             raise ValueError('API returned an invalid error response.')
     elif operation == 'status' and status == 200:
@@ -161,6 +164,7 @@ def main():
                 print('Generated request ID: ' + body['id'], file=sys.stderr, flush=True)
             if not isinstance(body['id'], str) or not body['id']:
                 raise ValueError('Command ID must be a nonempty string.')
+            print('Request ID: ' + json.dumps(body['id'], ensure_ascii=True), file=sys.stderr, flush=True)
         else:
             body = None
         attempted = True
@@ -169,15 +173,24 @@ def main():
         except UnexpectedRedirect:
             print('API request refused: unexpected redirect; key was not forwarded.', file=sys.stderr)
             if args.operation == 'command':
-                print('Command outcome may be unknown. Inspect actual state; do not retry under a new ID.', file=sys.stderr)
+                print(UNKNOWN_OUTCOME, file=sys.stderr)
             return 1
         print(json.dumps(result, indent=2, ensure_ascii=False))
-        if args.operation == 'command' and (status >= 500 or status in (409, 422)):
-            print('Command outcome may be unknown. Inspect actual state; do not retry under a new ID.', file=sys.stderr)
+        if args.operation == 'command' and result['ok'] is False:
+            print(UNKNOWN_OUTCOME, file=sys.stderr)
+        elif args.operation == 'status' and status == 200:
+            ledger = result['result'].get('ledger')
+            if isinstance(ledger, dict):
+                if ledger.get('state') == 'full':
+                    print('Ledger full. Stop new commands; arrange a capacity review. Do not delete the ledger.', file=sys.stderr)
+                elif ledger.get('state') == 'unavailable':
+                    print('Ledger unavailable. Stop new commands; investigate the existing volume. Do not reset it.', file=sys.stderr)
+            if not isinstance(ledger, dict):
+                print('Ledger diagnostics missing; durable replay protection is not confirmed.', file=sys.stderr)
         return 0 if status == 200 and result.get('ok', True) else 1
     except (KeyError, OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         if attempted and args.operation == 'command':
-            print('Command outcome may be unknown. Inspect actual state; do not retry under a new ID. No raw network error was printed.', file=sys.stderr)
+            print(UNKNOWN_OUTCOME + ' No raw network error was printed.', file=sys.stderr)
         else:
             print('API request failed. Check the configured HTTPS URL, mounted key file, request JSON and connection. No secret or raw network error was printed.', file=sys.stderr)
         return 1
