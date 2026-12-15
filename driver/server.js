@@ -7,6 +7,7 @@ const path = require('node:path');
 const { WebSocketServer, WebSocket } = require('ws');
 const { validateCommand, LIMITS, PROTOCOL_VERSION } = require('../extension/protocol.js');
 const { validateConfig, secretEquals, loadConfig } = require('./config.js');
+const { openAcceptanceLedger, openStartupLedger, assertLedgerMounted, ACCEPTANCE, LEDGER_STATE, DEFAULT_CAPACITY, DEFAULT_LEDGER_PATH } = require('./acceptance-ledger.js');
 
 const API_PREFIX = '/agent-driver/v1';
 const BRIDGE = Object.freeze({ DISCONNECTED: 'disconnected', HANDSHAKING: 'handshaking', READY: 'ready' });
@@ -22,8 +23,7 @@ const DEFAULTS = Object.freeze({
   requestTimeoutMs: 15_000,
   helloTimeoutMs: 5_000,
   heartbeatMs: 15_000,
-  replayTtlMs: 15 * 60_000,
-  maxReplayEntries: 10_000,
+  maxReplayEntries: DEFAULT_CAPACITY,
   maxHttpBodyBytes: LIMITS.maxMessageBytes,
 });
 
@@ -86,7 +86,10 @@ function createDriver(input) {
   const logSink = input.log || (entry => process.stdout.write(JSON.stringify(entry) + '\n'));
   const fixtureHosts = new Set(input.fixtureHosts || ['driver:8080']);
   const pending = new Map();
-  const seenIds = new Map();
+  const ledger = input.startupLedgerBootstrap === undefined
+    ? openAcceptanceLedger(input.ledgerPath, settings.maxReplayEntries)
+    : openStartupLedger(input.ledgerPath, input.startupLedgerBootstrap, settings.maxReplayEntries);
+  let ledgerFailed = false;
   let bridgeState = BRIDGE.DISCONNECTED;
   let peer = null;
   let peerVersion = null;
@@ -130,9 +133,31 @@ function createDriver(input) {
     return true;
   }
 
-  function pruneSeenIds() {
-    const now = Date.now();
-    for (const [id, expires] of seenIds) if (expires <= now && !pending.has(id)) seenIds.delete(id);
+  function latchLedgerFailure() {
+    // Single writer: healthy -> failed, terminal until explicit restart.
+    if (!ledgerFailed) {
+      ledgerFailed = true;
+      safeLog({ event: 'ledger_unavailable' });
+    }
+  }
+
+  function ledgerStatus() {
+    if (!ledgerFailed) {
+      try { return ledger.snapshot(); }
+      catch { latchLedgerFailure(); }
+    }
+    return { state: LEDGER_STATE.UNAVAILABLE, used: null, capacity: settings.maxReplayEntries };
+  }
+
+  function ledgerUnavailable(id, res) {
+    latchLedgerFailure();
+    return json(res, 503, errorReply(id, 'LEDGER_UNAVAILABLE',
+      'Command acceptance storage is unavailable. No new command was dispatched; inspect storage before restarting.'));
+  }
+
+  function duplicate(id, res) {
+    return json(res, 409, errorReply(id, 'DUPLICATE_ID',
+      'This ID was already accepted; its outcome may be unknown. Inspect actual state before any new action. Do not retry with another ID.'));
   }
 
   function disconnect(socket) {
@@ -229,12 +254,13 @@ function createDriver(input) {
       const code = ERROR_PATTERN.test(e.code || '') ? e.code : 'INVALID_COMMAND';
       return json(res, 400, errorReply(id, code, 'Command rejected by the shared protocol validator.'));
     }
-    pruneSeenIds();
-    if (seenIds.has(id)) return json(res, 409, errorReply(id, 'DUPLICATE_ID', 'This request ID was already accepted. Inspect the result; use unique IDs for new actions.'));
+    if (ledgerFailed) return ledgerUnavailable(id, res);
+    try { if (ledger.has(id)) return duplicate(id, res); }
+    catch { return ledgerUnavailable(id, res); }
     if (bridgeState !== BRIDGE.READY || peer?.readyState !== WebSocket.OPEN) {
-      return json(res, 503, errorReply(id, 'BROWSER_UNAVAILABLE', 'The signed browser extension is not connected and ready.'));
+      return json(res, 503, errorReply(id, 'BROWSER_UNAVAILABLE', 'The browser extension is not connected and ready.'));
     }
-    if (pending.size >= LIMITS.maxQueue || seenIds.size >= settings.maxReplayEntries) {
+    if (pending.size >= LIMITS.maxQueue) {
       return json(res, 429, errorReply(id, 'BUSY', 'Driver command capacity reached. The command was not dispatched.'));
     }
     const serialized = JSON.stringify(command);
@@ -243,7 +269,15 @@ function createDriver(input) {
     }
     const startedAt = Date.now();
     const entry = { res, cmd: command.cmd, startedAt, state: COMMAND.PENDING, timer: null };
-    seenIds.set(id, startedAt + settings.replayTtlMs);
+    // Commit the reservation BEFORE adding pending work or invoking peer.send.
+    // Even a process death immediately after commit burns the ID conservatively.
+    let acceptance;
+    try { acceptance = ledger.reserve(id); }
+    catch { return ledgerUnavailable(id, res); }
+    if (acceptance === ACCEPTANCE.DUPLICATE) return duplicate(id, res);
+    if (acceptance === ACCEPTANCE.FULL) return json(res, 429, errorReply(id, 'BUSY',
+      'Durable acceptance ledger capacity reached. No command was dispatched; contact the operator.'));
+    if (acceptance !== ACCEPTANCE.ACCEPTED) return ledgerUnavailable(id, res);
     pending.set(id, entry);
     entry.timer = setTimeout(() => finishCommand(id, COMMAND.TIMED_OUT, 504,
       errorReply(id, 'COMMAND_TIMEOUT', 'Browser command timed out. It may already have run; inspect before retrying.')), timeoutMs);
@@ -267,7 +301,10 @@ function createDriver(input) {
     if (req.url.split('?')[0] !== url.pathname) {
       return json(res, 400, errorReply(null, 'BAD_REQUEST', 'Invalid request path.'));
     }
-    if (url.pathname === '/healthz' && req.method === 'GET') return json(res, 200, { ok: true });
+    if (url.pathname === '/healthz' && req.method === 'GET') {
+      const ok = ledgerStatus().state === LEDGER_STATE.AVAILABLE;
+      return json(res, ok ? 200 : 503, { ok });
+    }
     if (url.pathname.startsWith('/fixtures/')) return serveFixture(req, res, url, fixtureHosts);
     if (url.pathname !== API_PREFIX && !url.pathname.startsWith(API_PREFIX + '/')) {
       return json(res, 404, errorReply(null, 'NOT_FOUND', 'Unknown endpoint.'));
@@ -277,7 +314,7 @@ function createDriver(input) {
     if (url.search) return json(res, 400, errorReply(null, 'QUERY_FORBIDDEN', 'API endpoints do not accept query strings.'));
     if (url.pathname === API_PREFIX + '/status' && req.method === 'GET') {
       return json(res, 200, { ok: true, result: { protocolVersion: PROTOCOL_VERSION,
-        bridge: { state: bridgeState, extensionVersion: peerVersion }, pendingCommands: pending.size } });
+        bridge: { state: bridgeState, extensionVersion: peerVersion }, pendingCommands: pending.size, ledger: ledgerStatus() } });
     }
     if (url.pathname === API_PREFIX + '/commands' && req.method === 'POST') return dispatch(req, res);
     if (url.pathname === API_PREFIX + '/openapi.json' && req.method === 'GET') return json(res, 200, require('../docs/openapi.json'));
@@ -322,6 +359,7 @@ function createDriver(input) {
       clearInterval(heartbeatTimer);
       await new Promise(resolve => wss.close(resolve));
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+      ledger.close();
     },
   };
 }
@@ -342,7 +380,7 @@ function serveFixture(req, res, url, hosts) {
   if (slot) headers['Set-Cookie'] = `kasm_probe=${slot}; Path=/fixtures; Max-Age=3600; HttpOnly; SameSite=Strict`;
   const body = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Container isolation fixture</title>
 <main><h1>Container isolation fixture</h1><p>This page uses placeholder data only.</p>
-<p id="cookie">Cookie session: ${slot || cookie}</p><p id="storage">Local storage: pending</p>
+<p id="cookie">Cookie session: ${slot || cookie}</p><p id="storage">Local storage: pending</p><p id="shutdown">Shutdown marker: pending</p>
 <label for="composer">Textarea composer</label><textarea id="composer"></textarea>
 <label for="rich-composer">Editable composer</label><div id="rich-composer" role="textbox" contenteditable="true" aria-label="Editable composer"></div>
 <button id="send" type="button">Send placeholder</button><output id="sent" aria-live="polite"></output>
@@ -353,8 +391,13 @@ function serveFixture(req, res, url, hosts) {
 
 if (require.main === module) {
   let driver;
-  try { driver = createDriver(loadConfig()); }
-  catch { process.stderr.write('Driver configuration is invalid; check secret mounts.\n'); process.exit(1); }
+  try {
+    const config = loadConfig();
+    assertLedgerMounted(DEFAULT_LEDGER_PATH);
+    driver = createDriver({ ...config, ledgerPath: DEFAULT_LEDGER_PATH,
+      startupLedgerBootstrap: process.env.KASM_DRIVER_LEDGER_BOOTSTRAP ?? '0' });
+  }
+  catch { process.stderr.write('Driver configuration or acceptance ledger is invalid; check private mounts.\n'); process.exit(1); }
   driver.listen().then(() => process.stdout.write('{"event":"listening","port":8080}\n')).catch(() => {
     process.stderr.write('Driver could not start.\n'); process.exit(1);
   });

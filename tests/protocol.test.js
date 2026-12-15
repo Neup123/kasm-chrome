@@ -50,3 +50,15 @@ test('viewport commands require bounded coordinates and single-use inspection ID
   for(const inspectionId of [undefined,'bad','A'.repeat(32)]) assert.throws(()=>protocol.validateCommand({...click,inspectionId}));
   assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.mapInteractive',code:'document.cookie'}));
 });
+
+test('mode and screenshot commands require explicit bounded data only',()=>{
+  const base={id:'mode-shot',container:'ChatGPT 1',tabId:11};
+  assert.deepEqual(protocol.validateCommand({...base,cmd:'tabs.getMode'}),{...base,cmd:'tabs.getMode'});
+  for(const mode of protocol.MODES) assert.equal(protocol.validateCommand({...base,cmd:'tabs.setMode',mode}).mode,mode);
+  for(const mode of ['Pro','Codex','work','Extra High',undefined]) assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.setMode',mode}),{code:'INVALID_COMMAND'});
+  assert.equal(protocol.validateCommand({...base,cmd:'tabs.screenshot'}).scale,undefined);
+  for(const scale of protocol.SCREENSHOT_SCALES) assert.equal(protocol.validateCommand({...base,cmd:'tabs.screenshot',scale}).scale,scale);
+  for(const scale of [0,2,NaN,'0.5',0.3]) assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.screenshot',scale}),{code:'INVALID_COMMAND'});
+  for(const extra of [{url:'https://chatgpt.com/'},{windowId:1},{selector:'body'},{code:'anything'}])
+    assert.throws(()=>protocol.validateCommand({...base,cmd:'tabs.screenshot',...extra}),{code:'INVALID_COMMAND'});
+});

@@ -322,3 +322,629 @@ test('interactive map includes role-less drag affordances, implicit roles and ex
   const r=await h.command('tabs.mapInteractive');
   assert.equal(r.ok,true);assert.deepEqual(r.result.elements.map(e=>[e.role,e.text]),[['button','Button'],[null,'Track']]);h.close();
 });
+
+function freshEffortHarness(markup) {
+  const h=harness(markup);
+  const place=layout(h);
+  const button=h.document.querySelector('#effort');
+  let opened=0;
+  place(button,10,100,100,20);
+  button.onclick=()=>{
+    opened++;
+    const popup=h.document.createElement('section');popup.dataset.state='open';
+    popup.innerHTML='<div id="track"></div><div><span>Low</span><span>Medium</span><span>High</span></div>';
+    h.document.body.append(popup);
+    const track=popup.querySelector('#track');place(track,10,10,200,8);
+    popup.querySelectorAll('span').forEach((el,i)=>place(el,i*90+10,30,20,15));
+    track.addEventListener('pointerup',e=>{if(e.clientX>170)button.textContent='High';popup.remove();});
+  };
+  return {...h,opened:()=>opened};
+}
+test('fresh composer with an editor form and sibling named effort control verifies High',async()=>{
+  const h=freshEffortHarness('<main><section><form><div contenteditable="true" aria-label="Ask ChatGPT"></div></form><div><button id="effort" type="button" aria-label="Thinking effort">Medium</button></div></section></main>');
+  try {
+    const reply=await h.command('tabs.setEffort',{effort:'High'});
+    assert.deepEqual(reply.result,{effort:'High',previous:'Medium',changed:true,verified:true},JSON.stringify(reply));
+    assert.equal(h.opened(),1);
+    assert.deepEqual((await h.command('tabs.setEffort',{effort:'High'})).result,{effort:'High',changed:false,verified:true});
+    assert.equal(h.opened(),1);
+  } finally {h.close();}
+});
+test('fresh explicit composer test ID with sibling named effort control verifies High',async()=>{
+  const h=freshEffortHarness('<main><section><div data-testid="composer"><div contenteditable="true" aria-label="Ask ChatGPT"></div></div><div><button id="effort" aria-label="Thinking effort">Medium</button></div></section></main>');
+  try {
+    const reply=await h.command('tabs.setEffort',{effort:'High'});
+    assert.deepEqual(reply.result,{effort:'High',previous:'Medium',changed:true,verified:true},JSON.stringify(reply));
+    assert.equal(h.opened(),1);
+  } finally {h.close();}
+});
+test('fresh explicit composer fallback rejects a bare level label',async()=>{
+  const h=freshEffortHarness('<main><section><form><div contenteditable="true" aria-label="Ask ChatGPT"></div></form><button id="effort">High</button></section></main>');
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_PICKER_NOT_UNIQUE');
+    assert.equal(h.opened(),0);
+  } finally {h.close();}
+});
+test('fresh explicit composer fallback rejects multiple named effort controls',async()=>{
+  const h=freshEffortHarness('<main><section><form><div contenteditable="true" aria-label="Ask ChatGPT"></div></form><button id="effort" aria-label="Thinking effort">Medium</button><button aria-label="Thinking effort">High</button></section></main>');
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_PICKER_NOT_UNIQUE');
+    assert.equal(h.opened(),0);
+  } finally {h.close();}
+});
+test('fresh explicit composer fallback never crosses a main landmark or another editor',async()=>{
+  const h=freshEffortHarness('<main><section><form><div contenteditable="true" aria-label="Ask ChatGPT"></div></form></section><button id="effort" aria-label="Thinking effort">High</button></main>');
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_PICKER_NOT_UNIQUE');
+    const section=h.document.querySelector('section');
+    section.append(h.document.querySelector('#effort'));
+    const other=h.document.createElement('textarea');section.append(other);
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_COMPOSER_AMBIGUOUS');
+    assert.equal(h.opened(),0);
+  } finally {h.close();}
+});
+test('fresh explicit composer fallback rejects controls in another form or dialog',async()=>{
+  const h=freshEffortHarness('<main><section><form><div contenteditable="true" aria-label="Ask ChatGPT"></div></form><form><button id="effort" aria-label="Thinking effort">High</button></form></section></main>');
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_PICKER_NOT_UNIQUE');
+    const other=h.document.querySelectorAll('form')[1];
+    const dialog=h.document.createElement('div');dialog.setAttribute('role','dialog');
+    dialog.append(h.document.querySelector('#effort'));other.replaceWith(dialog);
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_PICKER_NOT_UNIQUE');
+    assert.equal(h.opened(),0);
+  } finally {h.close();}
+});
+
+function fiveTickHarness({current='Medium', labels=['Minimal','Low','Medium','High','Extra High'], fullTrack=true, partialTrack=false, update='High', markup='<form><div id="prompt-textarea"></div><button type="button" aria-label="Thinking effort"></button></form>'}={}) {
+  const h=harness(markup);
+  const button=h.document.querySelector('button');
+  button.textContent=current;
+  const place=layout(h);place(button,10,100,100,20);
+  let opens=0;const releases=[];
+  button.onclick=()=>{
+    opens++;
+    const popup=h.document.createElement('section');popup.dataset.state='open';
+    popup.innerHTML='<div id="full"></div><div id="partial"></div><div id="ticks"></div>';
+    h.document.body.append(popup);
+    const ticks=popup.querySelector('#ticks');
+    labels.forEach((label,i)=>{
+      const el=h.document.createElement('span');el.textContent=label;ticks.append(el);
+      place(el,10+i*60,40,20,15);
+    });
+    const full=popup.querySelector('#full'), partial=popup.querySelector('#partial');
+    if(fullTrack) place(full,10,10,260,8);else full.remove();
+    // A plausible nearer partial track spans only Low, Medium, High.
+    if(partialTrack) place(partial,70,25,140,8);else partial.remove();
+    for(const track of [full,partial])track.addEventListener('pointerup',e=>{
+      releases.push({track:track.id,x:e.clientX});button.textContent=update;popup.remove();
+    });
+  };
+  return {...h,opens:()=>opens,releases};
+}
+test('five-tick effort identifies the full track and exact High tick instead of the nearer partial track',async()=>{
+  const h=fiveTickHarness({partialTrack:true});
+  try {
+    const reply=await h.command('tabs.setEffort',{effort:'High'});
+    assert.deepEqual(reply.result,{effort:'High',previous:'Medium',changed:true,verified:true},JSON.stringify(reply));
+    assert.deepEqual(h.releases,[{track:'full',x:200}]);
+    assert.deepEqual((await h.command('tabs.setEffort',{effort:'High'})).result,{effort:'High',changed:false,verified:true});
+    assert.equal(h.opens(),1);
+  } finally {h.close();}
+});
+test('five-tick effort rejects a partial track when no track spans the whole row',async()=>{
+  const h=fiveTickHarness({fullTrack:false,partialTrack:true});
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_TRACK_NOT_FOUND');
+    assert.deepEqual(h.releases,[]);
+  } finally {h.close();}
+});
+test('Extra High is not verified as High and must not trigger a drag',async()=>{
+  const h=fiveTickHarness({current:'Extra High'});
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_CURRENT_UNKNOWN');
+    assert.equal(h.opens(),0);assert.deepEqual(h.releases,[]);
+  } finally {h.close();}
+});
+test('five-tick effort rejects an unsupported level interleaved between supported ticks',async()=>{
+  const h=fiveTickHarness({labels:['Low','Medium','Intermediate','High','Extra High']});
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_GEOMETRY_UNVERIFIED');
+    assert.deepEqual(h.releases,[]);
+  } finally {h.close();}
+});
+test('five-tick effort rejects duplicate extra tick labels',async()=>{
+  const h=fiveTickHarness({labels:['Extra','Low','Medium','High','Extra']});
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error.code,'EFFORT_TICKS_NOT_UNIQUE');
+    assert.deepEqual(h.releases,[]);
+  } finally {h.close();}
+});
+test('five-tick effort does not treat Extra High readback as successful High',async()=>{
+  const h=fiveTickHarness({update:'Extra High'});
+  try {
+    const reply=await h.command('tabs.setEffort',{effort:'High'});
+    assert.equal(reply.error?.code,'EFFORT_NOT_APPLIED',JSON.stringify(reply));
+    assert.deepEqual(h.releases,[{track:'full',x:200}]);
+  } finally {h.close();}
+});
+
+const siblingFormFiveTicks='<main><section><form><div contenteditable="true" aria-label="Ask ChatGPT"></div></form><div><button type="button" aria-label="Thinking effort"></button></div></section></main>';
+const siblingTestIdFiveTicks='<main><section><div data-testid="composer"><div contenteditable="true" aria-label="Ask ChatGPT"></div></div><div><button type="button" aria-label="Thinking effort"></button></div></section></main>';
+test('combined fresh form sibling and five ticks choose the full track and verify High exactly once',async()=>{
+  const h=fiveTickHarness({markup:siblingFormFiveTicks,partialTrack:true});
+  try {
+    assert.deepEqual((await h.command('tabs.setEffort',{effort:'High'})).result,{effort:'High',previous:'Medium',changed:true,verified:true});
+    assert.deepEqual(h.releases,[{track:'full',x:200}]);
+    assert.deepEqual((await h.command('tabs.setEffort',{effort:'High'})).result,{effort:'High',changed:false,verified:true});
+    assert.equal(h.opens(),1);
+  } finally {h.close();}
+});
+test('combined fresh test-ID sibling and five ticks choose the full track',async()=>{
+  const h=fiveTickHarness({markup:siblingTestIdFiveTicks,partialTrack:true});
+  try {
+    const reply=await h.command('tabs.setEffort',{effort:'High'});
+    assert.deepEqual(reply.result,{effort:'High',previous:'Medium',changed:true,verified:true},JSON.stringify(reply));
+    assert.deepEqual(h.releases,[{track:'full',x:200}]);
+    assert.equal(h.opens(),1);
+  } finally {h.close();}
+});
+test('combined fresh sibling with only partial five-tick track fails without drag',async()=>{
+  const h=fiveTickHarness({markup:siblingFormFiveTicks,fullTrack:false,partialTrack:true});
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_TRACK_NOT_FOUND');
+    assert.equal(h.opens(),1);assert.deepEqual(h.releases,[]);
+  } finally {h.close();}
+});
+test('combined fresh sibling with Extra High current label fails without opening picker',async()=>{
+  const h=fiveTickHarness({markup:siblingFormFiveTicks,current:'Extra High'});
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_CURRENT_UNKNOWN');
+    assert.equal(h.opens(),0);assert.deepEqual(h.releases,[]);
+  } finally {h.close();}
+});
+test('combined fresh sibling five-tick drag rejects Extra High final label',async()=>{
+  const h=fiveTickHarness({markup:siblingTestIdFiveTicks,partialTrack:true,update:'Extra High'});
+  try {
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_NOT_APPLIED');
+    assert.equal(h.opens(),1);assert.deepEqual(h.releases,[{track:'full',x:200}]);
+  } finally {h.close();}
+});
+test('combined fresh sibling with duplicate named controls rejects before picker opens',async()=>{
+  const h=fiveTickHarness({markup:siblingFormFiveTicks});
+  try {
+    const duplicate=h.document.createElement('button');duplicate.setAttribute('aria-label','Thinking effort');duplicate.textContent='Medium';
+    h.document.querySelector('section').append(duplicate);
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_PICKER_NOT_UNIQUE');
+    assert.equal(h.opens(),0);assert.deepEqual(h.releases,[]);
+  } finally {h.close();}
+});
+
+function genericEffortHarness({current='Medium',final='High',associated=true,duplicate=false,close=false,preopen=false,triggerText='Thinking effort',labels=['Low','Medium','High'],partial=false,partialOnly=false,foreignTrack=false}={}) {
+  const h=harness('<main><section><form><div contenteditable="true" aria-label="Ask ChatGPT"></div></form><div><button type="button" aria-label="Thinking effort">Thinking effort</button></div></section></main>');
+  const button=h.document.querySelector('button');button.textContent=triggerText;
+  const place=layout(h);place(button,10,100,100,20);
+  if(associated)button.setAttribute('aria-controls','effort-popup');
+  let opens=0;const releases=[],downs=[],otherReleases=[];
+  function open(){
+    opens++;
+    const popup=h.document.createElement('section');popup.id='effort-popup';popup.dataset.state='open';
+    popup.innerHTML='<div id="track" role="slider" aria-label="Thinking effort"></div><div id="ticks"></div>';
+    h.document.body.append(popup);
+    const track=popup.querySelector('#track');
+    const gap=labels.length===5?60:90;
+    const width=labels.length===5?260:200;
+    place(track,partialOnly?70:10,10,partialOnly?140:width,8);
+    if(current!==null)track.setAttribute('aria-valuetext',current);
+    labels.forEach((label,i)=>{const el=h.document.createElement('span');el.textContent=label;popup.querySelector('#ticks').append(el);place(el,10+i*gap,40-(labels.length===3?10:0),20,15);});
+    if(partial||foreignTrack){const other=h.document.createElement('div');other.id='foreign-track';popup.append(other);place(other,foreignTrack?10:70,25,foreignTrack?width:140,8);other.addEventListener('pointerup',e=>otherReleases.push(e.clientX));}
+    track.addEventListener('pointerdown',e=>downs.push(e.clientX));
+    if(duplicate){const other=track.cloneNode();other.id='other-track';popup.append(other);place(other,10,18,200,8);}
+    track.addEventListener('pointerup',e=>{
+      releases.push(e.clientX);
+      track.setAttribute('aria-valuetext',final);
+      if(close)popup.remove();
+    });
+  }
+  button.onclick=open;if(preopen)open();
+  return {...h,opens:()=>opens,releases,downs,otherReleases};
+}
+test('generic Thinking effort identifies current level from associated slider and verifies exact final readback',async()=>{
+  const h=genericEffortHarness();
+  try{
+    const reply=await h.command('tabs.setEffort',{effort:'High'});
+    assert.deepEqual(reply.result,{effort:'High',previous:'Medium',changed:true,verified:true},JSON.stringify(reply));
+    assert.deepEqual(h.releases,[200]);assert.equal(h.opens(),1);
+  }finally{h.close();}
+});
+test('generic Thinking effort already High is verified without dragging',async()=>{
+  const h=genericEffortHarness({current:'High'});
+  try{
+    assert.deepEqual((await h.command('tabs.setEffort',{effort:'High'})).result,{effort:'High',changed:false,verified:true});
+    assert.deepEqual(h.releases,[]);assert.equal(h.opens(),1);
+  }finally{h.close();}
+});
+test('generic Thinking effort with missing slider value fails without drag',async()=>{
+  const h=genericEffortHarness({current:null});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_CURRENT_UNKNOWN');
+    assert.equal(h.opens(),1);assert.deepEqual(h.releases,[]);
+  }finally{h.close();}
+});
+test('generic Thinking effort rejects unsupported slider value without drag',async()=>{
+  const h=genericEffortHarness({current:'Extra High'});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_CURRENT_UNKNOWN');
+    assert.equal(h.opens(),1);assert.deepEqual(h.releases,[]);
+  }finally{h.close();}
+});
+test('generic Thinking effort rejects ambiguous associated sliders without drag',async()=>{
+  const h=genericEffortHarness({duplicate:true});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_CURRENT_UNKNOWN');
+    assert.equal(h.opens(),1);assert.deepEqual(h.releases,[]);
+  }finally{h.close();}
+});
+test('generic Thinking effort does not use a preexisting unassociated popup',async()=>{
+  const h=genericEffortHarness({associated:false,preopen:true});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_CURRENT_UNKNOWN');
+    assert.equal(h.opens(),1);assert.deepEqual(h.releases,[]);
+  }finally{h.close();}
+});
+test('generic Thinking effort refuses false Extra High slider readback',async()=>{
+  const h=genericEffortHarness({final:'Extra High'});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_NOT_APPLIED');
+    assert.deepEqual(h.releases,[200]);
+  }finally{h.close();}
+});
+test('generic Thinking effort cannot verify a closed popup with unchanged generic trigger',async()=>{
+  const h=genericEffortHarness({close:true});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_NOT_APPLIED');
+    assert.deepEqual(h.releases,[200]);
+  }finally{h.close();}
+});
+test('explicit unsupported current label cannot use generic fallback',async()=>{
+  const h=genericEffortHarness({triggerText:'Extra High'});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_CURRENT_UNKNOWN');
+    assert.equal(h.opens(),0);assert.deepEqual(h.releases,[]);
+  }finally{h.close();}
+});
+
+const genericFiveLabels=['Minimal','Low','Medium','High','Extra High'];
+test('generic five-tick associated slider verifies exact supported endpoints despite a nearer partial track',async()=>{
+  const h=genericEffortHarness({labels:genericFiveLabels,partial:true});
+  try{
+    const reply=await h.command('tabs.setEffort',{effort:'High'});
+    assert.deepEqual(reply.result,{effort:'High',previous:'Medium',changed:true,verified:true},JSON.stringify(reply));
+    assert.deepEqual(h.downs,[140]);assert.deepEqual(h.releases,[200]);assert.deepEqual(h.otherReleases,[]);
+    assert.deepEqual((await h.command('tabs.setEffort',{effort:'High'})).result,{effort:'High',changed:false,verified:true});
+    assert.equal(h.opens(),1);assert.deepEqual(h.releases,[200]);
+  }finally{h.close();}
+});
+test('generic five-tick associated slider uses supported Low endpoint on reverse drag',async()=>{
+  const h=genericEffortHarness({labels:genericFiveLabels,current:'High',final:'Low'});
+  try{
+    const reply=await h.command('tabs.setEffort',{effort:'Low'});
+    assert.deepEqual(reply.result,{effort:'Low',previous:'High',changed:true,verified:true},JSON.stringify(reply));
+    assert.deepEqual(h.downs,[200]);assert.deepEqual(h.releases,[80]);
+  }finally{h.close();}
+});
+test('generic five-tick missing or unsupported current value refuses drag',async()=>{
+  for(const current of [null,'Minimal','Extra High']){
+    const h=genericEffortHarness({labels:genericFiveLabels,current});
+    try{
+      assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_CURRENT_UNKNOWN');
+      assert.equal(h.opens(),1);assert.deepEqual(h.downs,[]);assert.deepEqual(h.releases,[]);
+    }finally{h.close();}
+  }
+});
+test('generic five-tick partial-only associated slider refuses drag',async()=>{
+  const h=genericEffortHarness({labels:genericFiveLabels,partialOnly:true});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_TRACK_NOT_FOUND');
+    assert.deepEqual(h.downs,[]);assert.deepEqual(h.releases,[]);
+  }finally{h.close();}
+});
+test('generic five-tick unrelated full-width track cannot substitute for associated slider',async()=>{
+  const h=genericEffortHarness({labels:genericFiveLabels,partialOnly:true,foreignTrack:true});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_GEOMETRY_UNVERIFIED');
+    assert.deepEqual(h.downs,[]);assert.deepEqual(h.releases,[]);assert.deepEqual(h.otherReleases,[]);
+  }finally{h.close();}
+});
+test('generic five-tick interleaved unsupported tick refuses drag',async()=>{
+  const h=genericEffortHarness({labels:['Low','Medium','Intermediate','High','Extra High']});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_GEOMETRY_UNVERIFIED');
+    assert.deepEqual(h.downs,[]);assert.deepEqual(h.releases,[]);
+  }finally{h.close();}
+});
+test('generic five-tick final unsupported value or closed popup cannot verify High',async()=>{
+  for(const opts of [{final:'Extra High'},{close:true}]){
+    const h=genericEffortHarness({labels:genericFiveLabels,...opts});
+    try{
+      assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_NOT_APPLIED');
+      assert.deepEqual(h.downs,[140]);assert.deepEqual(h.releases,[200]);
+    }finally{h.close();}
+  }
+});
+test('generic five-tick duplicate associated sliders refuse drag',async()=>{
+  const h=genericEffortHarness({labels:genericFiveLabels,duplicate:true});
+  try{
+    assert.equal((await h.command('tabs.setEffort',{effort:'High'})).error?.code,'EFFORT_CURRENT_UNKNOWN');
+    assert.deepEqual(h.downs,[]);assert.deepEqual(h.releases,[]);
+  }finally{h.close();}
+});
+
+function modeHarness({role='tablist',selected='Chat',update=true,extra='',url='https://chatgpt.com/'}={}) {
+  const attribute=role==='tablist'?'aria-selected':role==='radiogroup'?'aria-checked':'aria-pressed';
+  const optionRole=role==='tablist'?'tab':role==='radiogroup'?'radio':'button';
+  const h=harness('<header><div id="mode" role="'+role+'" aria-label="Conversation mode">'+
+    ['Chat','Work'].map(mode=>'<button type="button" role="'+optionRole+'" '+attribute+'="'+(mode===selected)+'">'+mode+'</button>').join('')+
+    '</div></header>'+extra,url);
+  const group=h.document.querySelector('#mode'),buttons=[...group.querySelectorAll('button')],place=layout(h),clicks=[];
+  buttons.forEach((button,index)=>{
+    place(button,10+index*100,10,90,30);
+    button.onclick=()=>{
+      clicks.push(button.textContent);
+      if(update) buttons.forEach(item=>item.setAttribute(attribute,String(item===button)));
+    };
+  });
+  return {...h,group,buttons,clicks};
+}
+
+test('mode control reads and verifies exact Chat/Work transitions without clicking on a no-op',async()=>{
+  for(const role of ['tablist','radiogroup','group']){
+    const h=modeHarness({role});
+    try{
+      assert.deepEqual((await h.command('tabs.getMode')).result,{mode:'Chat',verified:true});
+      assert.deepEqual((await h.command('tabs.setMode',{mode:'Chat'})).result,{mode:'Chat',changed:false,verified:true});
+      assert.deepEqual((await h.command('tabs.setMode',{mode:'Work'})).result,{mode:'Work',previous:'Chat',changed:true,verified:true});
+      assert.deepEqual((await h.command('tabs.getMode')).result,{mode:'Work',verified:true});
+      assert.deepEqual((await h.command('tabs.setMode',{mode:'Chat'})).result,{mode:'Chat',previous:'Work',changed:true,verified:true});
+      assert.deepEqual(h.clicks,['Work','Chat']);
+    }finally{h.close();}
+  }
+});
+
+test('mode command rejects ambiguous, unsupported and unrelated selectors without clicking',async()=>{
+  const h=modeHarness({extra:'<aside><div role="tablist" aria-label="Conversation mode"><button role="tab" aria-selected="true">Chat</button><button role="tab" aria-selected="false">Work</button></div></aside>'});
+  try{
+    assert.equal((await h.command('tabs.getMode')).result.mode,'Chat');
+    h.buttons[1].textContent='Work Pro';
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_OPTIONS_UNVERIFIED');
+    h.buttons[1].textContent='Work';
+    h.buttons[1].setAttribute('aria-selected','true');
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_CURRENT_UNKNOWN');
+    h.buttons[1].setAttribute('aria-selected','false');
+    h.document.body.append(h.group.cloneNode(true));
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_PICKER_NOT_UNIQUE');
+    assert.deepEqual(h.clicks,[]);
+  }finally{h.close();}
+});
+
+test('mode control does not guess from unlabelled Chat Work buttons or work on the fixture',async()=>{
+  const h=harness('<button>Chat</button><button>Work</button>');
+  try{assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_PICKER_NOT_UNIQUE');}finally{h.close();}
+  const f=modeHarness({url:'http://driver:8080/fixtures/session'});
+  try{assert.equal((await f.command('tabs.setMode',{mode:'Work'})).error.code,'URL_FORBIDDEN');assert.deepEqual(f.clicks,[]);}finally{f.close();}
+});
+
+test('mode activation is not success without selected-state readback',async()=>{
+  const h=modeHarness({update:false});
+  try{
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_NOT_APPLIED');
+    assert.deepEqual(h.clicks,['Work']);
+  }finally{h.close();}
+});
+
+function modeMenuHarness({foreign=false,conflict=false}={}) {
+  const h=harness('<header><button id="mode" aria-label="Mode: Chat" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false">Chat</button></header>');
+  const trigger=h.document.querySelector('#mode'),place=layout(h),clicks=[];
+  place(trigger,10,10,100,30);
+  trigger.onclick=()=>{
+    clicks.push('open');
+    trigger.setAttribute('aria-expanded','true');
+    const menu=h.document.createElement('div');menu.id=foreign?'other-menu':'mode-menu';menu.setAttribute('role','menu');
+    menu.innerHTML='<button role="menuitemradio" aria-checked="'+(!conflict)+'">Chat</button><button role="menuitemradio" aria-checked="'+conflict+'">Work</button>';
+    h.document.body.append(menu);
+    Array.from(menu.children).forEach((button,index)=>{
+      place(button,10,50+index*30,100,25);
+      button.onclick=()=>{
+        clicks.push(button.textContent);
+        trigger.setAttribute('aria-label','Mode: '+button.textContent);
+        trigger.textContent=button.textContent;
+        trigger.setAttribute('aria-expanded','false');
+        menu.remove();
+      };
+    });
+  };
+  return {...h,clicks};
+}
+
+test('mode menu is associated by exact ID and checked state before selection',async()=>{
+  const h=modeMenuHarness();
+  try{
+    assert.deepEqual((await h.command('tabs.getMode')).result,{mode:'Chat',verified:true});
+    assert.deepEqual((await h.command('tabs.setMode',{mode:'Work'})).result,{mode:'Work',previous:'Chat',changed:true,verified:true});
+    assert.deepEqual(h.clicks,['open','Work']);
+  }finally{h.close();}
+});
+
+test('mode menu refuses a conflicting current selection or unrelated popup',async()=>{
+  for(const [options,code] of [[{conflict:true},'MODE_CURRENT_UNKNOWN'],[{foreign:true},'MODE_MENU_NOT_OPEN']]){
+    const h=modeMenuHarness(options);
+    try{assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,code);assert.deepEqual(h.clicks,['open']);}
+    finally{h.close();}
+  }
+});
+
+test('screenshot document guard returns geometry only and rejects rendered sensitive or embedded content',async()=>{
+  const h=harness('<main>Private text never returned by screenshot preflight</main>');
+  try{
+    assert.deepEqual((await h.command('tabs.screenshot')).result,{viewport:{width:h.window.innerWidth,height:h.window.innerHeight},scrollX:0,scrollY:0});
+    for(const html of ['<input disabled type="password">','<input autocomplete="one-time-code">','<iframe aria-hidden="true"></iframe>','<object></object>']){
+      const wrapper=h.document.createElement('div');wrapper.innerHTML=html;h.document.body.append(wrapper);
+      assert.equal((await h.command('tabs.screenshot')).error.code,'SCREENSHOT_SENSITIVE_PAGE');
+      wrapper.remove();
+    }
+  }finally{h.close();}
+});
+
+test('mode control rejects conflicting accessible labels and excludes message articles',async()=>{
+  const h=modeHarness({extra:'<article><div role="tablist" aria-label="Mode"><button role="tab" aria-selected="true">Chat</button><button role="tab" aria-selected="false">Work</button></div></article>'});
+  try{
+    assert.equal((await h.command('tabs.getMode')).result.mode,'Chat');
+    h.buttons[1].setAttribute('aria-label','Work');h.buttons[1].setAttribute('aria-labelledby','missing-id');
+    assert.equal((await h.command('tabs.setMode',{mode:'Work'})).error.code,'MODE_OPTIONS_UNVERIFIED');
+    assert.deepEqual(h.clicks,[]);
+  }finally{h.close();}
+  const m=modeMenuHarness();
+  try{
+    m.document.querySelector('#mode').textContent='Work';
+    assert.equal((await m.command('tabs.getMode')).error.code,'MODE_CURRENT_UNKNOWN');
+    assert.equal((await m.command('tabs.setMode',{mode:'Chat'})).error.code,'MODE_CURRENT_UNKNOWN');
+    assert.deepEqual(m.clicks,[]);
+  }finally{m.close();}
+});
+
+test('general selector queries return bounded snapshots and redact sensitive fields', async () => {
+  const h = harness('<button aria-expanded="true">Open</button><input type="password" value="secret"><input type="hidden" value="token"><input type="range" min="0" max="10" value="4">');
+  try {
+    const first = await h.command('tabs.query', {selector:'button'});
+    assert.equal(first.ok,true);
+    assert.equal(first.result.text,'Open');
+    assert.equal(first.result.attributes['aria-expanded'],'true');
+    assert.equal((await h.command('tabs.query',{selector:'.absent'})).result,null);
+    assert.equal((await h.command('tabs.query',{selector:'['})).error.code,'INVALID_SELECTOR');
+    const all = await h.command('tabs.queryAll',{selector:'input'});
+    assert.equal(all.ok,true);
+    assert.equal(all.result.total,3);
+    assert.equal(all.result.items[0].value,undefined);
+    assert.equal(all.result.items[1].value,undefined);
+    assert.equal(all.result.items[2].value,'4');
+  } finally { h.close(); }
+});
+
+test('general wait observes present and absent selectors with document guards', async () => {
+  const h = harness('<p>ready</p>');
+  try {
+    assert.equal((await h.command('tabs.waitFor',{selector:'p',condition:'present'})).result.matched,true);
+    assert.equal((await h.command('tabs.waitFor',{selector:'.missing',condition:'absent'})).result.matched,true);
+    assert.equal((await h.command('tabs.waitFor',{selector:'[',condition:'present'})).error.code,'INVALID_SELECTOR');
+    assert.equal((await h.command('tabs.waitFor',{selector:'p',condition:'present',deadline:999})).error.code,'COMMAND_EXPIRED');
+  } finally { h.close(); }
+});
+test('general scrolling calls the intended DOM target with bounded deltas', async () => {
+  const h = harness('<div id="box"></div>');
+  try {
+    const box=h.document.querySelector('#box');
+    let called;
+    box.scrollIntoView=options=>{called=options;};
+    assert.equal((await h.command('tabs.scrollIntoView',{selector:'#box'})).ok,true);
+    assert.equal(called.block,'center');
+    box.scrollBy=options=>{box.scrollLeft=options.left;box.scrollTop=options.top;};
+    assert.deepEqual((await h.command('tabs.scroll',{selector:'#box',deltaX:3,deltaY:40})).result,{x:3,y:40});
+    assert.equal((await h.command('tabs.scrollIntoView',{selector:'.missing'})).error.code,'ELEMENT_NOT_FOUND');
+  } finally { h.close(); }
+});
+test('general link and image inventories strip URL query and fragment and omit inline payloads', async () => {
+  const h = harness('<a href="/abc?token=x#secret">Link</a><a href="javascript:void(0)">Other</a><img src="/picture.png?q=x" alt="Photo"><img src="data:image/png;base64,abc">');
+  try {
+    const links=(await h.command('tabs.listLinks')).result;
+    assert.equal(links.total,2);
+    assert.deepEqual(links.items,[{url:'https://chatgpt.com/abc',text:'Link'},{url:null,text:'Other'}]);
+    const images=(await h.command('tabs.listImages')).result;
+    assert.equal(images.items[0].url,'https://chatgpt.com/picture.png');
+    assert.equal(images.items[0].alt,'Photo');
+    assert.equal(images.items[1].url,null);
+  } finally { h.close(); }
+});
+
+test('focus and selected keyboard chords use the intended element and stop after focus changes', async()=>{
+  const h=harness('<input id="a"><input id="b"><input id="pw" type="password">');
+  try {
+    const a=h.document.querySelector('#a'),b=h.document.querySelector('#b'),seen=[];
+    assert.equal((await h.command('tabs.focus',{selector:'#a'})).result.focused,true);
+    assert.equal(h.document.activeElement,a);
+    assert.equal((await h.command('tabs.focus',{selector:'#pw'})).error.code,'CREDENTIAL_INPUT_FORBIDDEN');
+    assert.equal((await h.command('tabs.key',{selector:'#b',key:'Enter'})).error.code,'FOCUS_REQUIRED');
+    a.addEventListener('keydown',e=>seen.push(e.key));
+    assert.equal((await h.command('tabs.keySequence',{selector:'#a',keys:['Space','Ctrl+A']})).ok,true);
+    assert.deepEqual(seen,[' ','a']);
+    a.addEventListener('keydown',()=>b.focus(),{once:true});
+    assert.equal((await h.command('tabs.keySequence',{selector:'#a',keys:['Enter','Tab']})).error.code,'FOCUS_CHANGED');
+    assert.deepEqual(seen,[' ','a','Enter']);
+  } finally { h.close(); }
+});
+test('hover emits synthetic mouse events only on an unobstructed target',async()=>{
+  const h=harness('<button id="a">A</button><button id="b">B</button>');
+  try {
+    const a=h.document.querySelector('#a'),b=h.document.querySelector('#b'),seen=[];
+    a.getBoundingClientRect=()=>({left:10,top:10,width:20,height:20});
+    h.document.elementFromPoint=()=>a;
+    for(const name of ['mouseover','mouseenter','mousemove','click'])a.addEventListener(name,e=>seen.push([name,e.isTrusted]));
+    assert.equal((await h.command('tabs.hover',{selector:'#a'})).result.synthetic,true);
+    assert.deepEqual(seen,[['mouseover',false],['mouseenter',false],['mousemove',false]]);
+    h.document.elementFromPoint=()=>b;
+    assert.equal((await h.command('tabs.hover',{selector:'#a'})).error.code,'ELEMENT_OCCLUDED');
+  } finally { h.close(); }
+});
+
+test('rectangular screenshots measure page and element in document coordinates and reject sensitive pages',async()=>{
+  const h=harness('<main id="box">Example</main>');
+  try {
+    Object.defineProperty(h.document.documentElement,'scrollHeight',{value:2400});
+    Object.defineProperty(h.window,'scrollY',{value:500});
+    const el=h.document.querySelector('#box');
+    el.getBoundingClientRect=()=>({left:10.2,top:20.3,right:110.4,bottom:70.8,width:100.2,height:50.5});
+    assert.deepEqual((await h.command('tabs.screenshotFullPage')).result.rect,{x:0,y:0,width:h.window.innerWidth,height:2400});
+    assert.deepEqual((await h.command('tabs.screenshotElement',{selector:'#box'})).result.rect,{x:10,y:520,width:101,height:51});
+    assert.equal((await h.command('tabs.screenshotElement',{selector:'.absent'})).error.code,'ELEMENT_NOT_FOUND');
+    el.style.display='none';
+    assert.equal((await h.command('tabs.screenshotElement',{selector:'#box'})).error.code,'ELEMENT_HIDDEN');
+    h.document.body.insertAdjacentHTML('beforeend','<iframe></iframe>');
+    assert.equal((await h.command('tabs.screenshotFullPage')).error.code,'SCREENSHOT_SENSITIVE_PAGE');
+  } finally { h.close(); }
+});
+
+test('page metadata reports bounded document information without URL query or fragment',async()=>{
+  const h=harness('<html lang="en"><title>Fixture</title><body><iframe></iframe></body></html>','https://chatgpt.com/c/test?token=x#secret');
+  try {
+    Object.defineProperty(h.document.documentElement,'scrollHeight',{value:2400});
+    const reply=await h.command('tabs.pageMetadata');
+    assert.equal(reply.ok,true);
+    assert.equal(reply.result.url,'https://chatgpt.com/c/test');
+    assert.equal(reply.result.title,'Fixture');
+    assert.equal(reply.result.language,'en');
+    assert.equal(reply.result.document.height,2400);
+    assert.equal(reply.result.frameCount,1);
+    assert.equal(reply.result.viewport.width,h.window.innerWidth);
+  } finally { h.close(); }
+});
+test('frame inventory is bounded and does not inspect embedded documents or expose srcdoc',async()=>{
+  const h=harness('<iframe id="a" src="https://example.com/embed?secret=x#private" title="Embed"></iframe><iframe srcdoc="<p>secret</p>" sandbox></iframe><iframe src="data:text/html,secret"></iframe>');
+  try {
+    const frame=h.document.querySelector('#a');
+    Object.defineProperty(frame,'contentDocument',{get(){throw Error('must not inspect');}});
+    const reply=await h.command('tabs.listFrames');
+    assert.equal(reply.ok,true);
+    assert.equal(reply.result.total,3);
+    assert.equal(reply.result.items[0].src,'https://example.com/embed');
+    assert.equal(reply.result.items[1].src,null);
+    assert.equal(reply.result.items[1].inline,true);
+    assert.equal(reply.result.items[1].sandboxed,true);
+    assert.equal(reply.result.items[2].src,null);
+    assert.ok(!JSON.stringify(reply.result).includes('secret'));
+    const fragment=h.document.createDocumentFragment();
+    for(let i=0;i<100;i++) fragment.append(h.document.createElement('iframe'));
+    h.document.body.append(fragment);
+    const bounded=(await h.command('tabs.listFrames')).result;
+    assert.equal(bounded.total,103);
+    assert.equal(bounded.items.length,100);
+    assert.equal(bounded.truncated,true);
+  } finally { h.close(); }
+});

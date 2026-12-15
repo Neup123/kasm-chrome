@@ -44,11 +44,14 @@ services:
     image: kasm-agent-driver:${DRIVER_IMAGE_TAG:?immutable release tag required}
     environment:
       NODE_ENV: production
+      KASM_DRIVER_LEDGER_BOOTSTRAP: "${KASM_DRIVER_LEDGER_BOOTSTRAP:-0}"
       PORT: "8080"
       DRIVER_MANAGED_STORAGE_FILE: /run/secrets/driver_managed_storage
       DRIVER_API_KEY_FILE: /run/secrets/driver_api_key
     expose:
       - "8080"
+    volumes:
+      - driver-ledger:/var/lib/kasm-driver
     secrets:
       - source: driver_managed_storage
         target: driver_managed_storage
@@ -86,6 +89,8 @@ volumes:
   kasm-profile:
     external: true
     name: ${KASM_PROFILE_VOLUME}
+  driver-ledger:
+    name: ${KASM_DRIVER_LEDGER_VOLUME:?dedicated ledger volume name required}
 
 networks:
   kasm-existing:

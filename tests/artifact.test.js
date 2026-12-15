@@ -51,3 +51,35 @@ test('signing refuses to run without secure credentials and never requests plain
   assert.match(r.stderr,/Signing blocked/);
   assert.match(r.stderr,/Do not paste credentials/);
 });
+
+test('artifact verifier enforces exact reviewed native capture permissions',()=>{
+  const python=String.raw`
+import importlib.util,json,pathlib,tempfile,zipfile,shutil
+spec=importlib.util.spec_from_file_location('verifier','scripts/verify-xpi.py')
+v=importlib.util.module_from_spec(spec);spec.loader.exec_module(v)
+with tempfile.TemporaryDirectory() as tmp:
+ source=pathlib.Path(tmp)/'extension';shutil.copytree('extension',source)
+ manifest=source/'manifest.json';original=json.loads(manifest.read_text())
+ assert set(original['permissions'])=={'contextualIdentities','cookies','storage','<all_urls>'}
+ assert 'browser_action' not in original
+ p=pathlib.Path(tmp)/'test.xpi'
+ def build(m):
+  manifest.write_text(json.dumps(m))
+  with zipfile.ZipFile(p,'w') as z:
+   for file in source.rglob('*'):
+    if file.is_file():z.write(file,file.relative_to(source).as_posix())
+ build(original);v.verify(p,source)
+ for changed in [
+  dict(original,permissions=original['permissions']+['tabs']),
+  dict(original,permissions=[x for x in original['permissions'] if x!='<all_urls>']),
+  dict(original,optional_permissions=['history']),
+  dict(original,host_permissions=['https://example.com/*']),
+  dict(original,optional_host_permissions=['https://example.com/*'])
+ ]:
+  build(changed)
+  try:v.verify(p,source);raise AssertionError('Unreviewed permissions accepted')
+  except ValueError:pass
+`;
+  const r=spawnSync('python3',['-c',python],{cwd:path.resolve(__dirname,'..'),encoding:'utf8'});
+  assert.equal(r.status,0,r.stderr);
+});
