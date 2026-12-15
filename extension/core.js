@@ -259,6 +259,11 @@
         case "tabs.clickAt":
         case "tabs.query":
         case "tabs.queryAll":
+        case "tabs.waitFor":
+        case "tabs.scrollIntoView":
+        case "tabs.scroll":
+        case "tabs.listLinks":
+        case "tabs.listImages":
         case "tabs.mapInteractive":
           return domCommand(request, identity, isCurrent);
         case "tabs.screenshot":
