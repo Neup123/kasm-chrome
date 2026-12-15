@@ -910,3 +910,41 @@ test('rectangular screenshots measure page and element in document coordinates a
     assert.equal((await h.command('tabs.screenshotFullPage')).error.code,'SCREENSHOT_SENSITIVE_PAGE');
   } finally { h.close(); }
 });
+
+test('page metadata reports bounded document information without URL query or fragment',async()=>{
+  const h=harness('<html lang="en"><title>Fixture</title><body><iframe></iframe></body></html>','https://chatgpt.com/c/test?token=x#secret');
+  try {
+    Object.defineProperty(h.document.documentElement,'scrollHeight',{value:2400});
+    const reply=await h.command('tabs.pageMetadata');
+    assert.equal(reply.ok,true);
+    assert.equal(reply.result.url,'https://chatgpt.com/c/test');
+    assert.equal(reply.result.title,'Fixture');
+    assert.equal(reply.result.language,'en');
+    assert.equal(reply.result.document.height,2400);
+    assert.equal(reply.result.frameCount,1);
+    assert.equal(reply.result.viewport.width,h.window.innerWidth);
+  } finally { h.close(); }
+});
+test('frame inventory is bounded and does not inspect embedded documents or expose srcdoc',async()=>{
+  const h=harness('<iframe id="a" src="https://example.com/embed?secret=x#private" title="Embed"></iframe><iframe srcdoc="<p>secret</p>" sandbox></iframe><iframe src="data:text/html,secret"></iframe>');
+  try {
+    const frame=h.document.querySelector('#a');
+    Object.defineProperty(frame,'contentDocument',{get(){throw Error('must not inspect');}});
+    const reply=await h.command('tabs.listFrames');
+    assert.equal(reply.ok,true);
+    assert.equal(reply.result.total,3);
+    assert.equal(reply.result.items[0].src,'https://example.com/embed');
+    assert.equal(reply.result.items[1].src,null);
+    assert.equal(reply.result.items[1].inline,true);
+    assert.equal(reply.result.items[1].sandboxed,true);
+    assert.equal(reply.result.items[2].src,null);
+    assert.ok(!JSON.stringify(reply.result).includes('secret'));
+    const fragment=h.document.createDocumentFragment();
+    for(let i=0;i<100;i++) fragment.append(h.document.createElement('iframe'));
+    h.document.body.append(fragment);
+    const bounded=(await h.command('tabs.listFrames')).result;
+    assert.equal(bounded.total,103);
+    assert.equal(bounded.items.length,100);
+    assert.equal(bounded.truncated,true);
+  } finally { h.close(); }
+});
