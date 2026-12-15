@@ -219,3 +219,11 @@ foreign, interrupted or corrupt storage refuses startup; see the deployment guid
 - `tabs.keySequence` accepts `keys` (1–16 supported chords) and an optional `selector`. Each chord dispatches down/up events; the sequence stops before the next chord if focus changes. Inspect the document after partial failure; do not blindly replay a sequence.
 
 All commands retain named-container, origin and document/deadline guards. Synthetic keyboard events do not guarantee native editing or application acceptance.
+
+### Rectangular screenshot commands
+
+- `tabs.screenshotFullPage`: captures the document's root scrollable extent without scrolling or activating the tab. Nested scroll containers are not expanded; lazy content is not loaded by the command.
+- `tabs.screenshotElement` with `selector`: captures the uniquely matched rendered element's bounding rectangle in document coordinates, including offscreen regions. This is a rectangular page capture, not an isolated rendering: overlapping elements may appear.
+- Both accept the existing `scale` values and return the JPEG result plus the captured CSS-pixel `rect`. Geometry is measured before and after capture. Existing origin, container, sensitive-page, navigation, deadline and response-size guards apply. Excessive dimensions or area fail closed; try a smaller scale where appropriate.
+
+Uses Firefox's native [ImageDetails.rect](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails) API; no stitching, new permission or arbitrary caller-supplied rectangle. Unit tests cover geometry, routing and refusal paths; actual offscreen rendering requires browser verification.
