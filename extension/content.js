@@ -811,7 +811,7 @@
     // Only the background uses this pre/post capture guard; no pixels or
     // field values are read by content code. A disabled or aria-hidden
     // credential field may still be painted, so do not use interactability.
-    function screenshotContext() {
+    function screenshotContext(request) {
       const risky=Array.from(doc.querySelectorAll('input,textarea,[contenteditable],iframe,frame,object,embed'))
         .some(element=>{
           const style=win.getComputedStyle(element);
@@ -824,7 +824,23 @@
       if (!Number.isSafeInteger(viewport.width)||!Number.isSafeInteger(viewport.height)||
           viewport.width<1||viewport.height<1||!Number.isFinite(win.scrollX)||!Number.isFinite(win.scrollY))
         fail("SCREENSHOT_VIEWPORT_UNKNOWN","The visible viewport could not be measured.");
-      return {viewport,scrollX:win.scrollX,scrollY:win.scrollY};
+      const context = {viewport,scrollX:win.scrollX,scrollY:win.scrollY};
+      if (request.cmd === "tabs.screenshot") return context;
+      const root = doc.documentElement, body = doc.body;
+      const width = Math.max(viewport.width,root.scrollWidth,body?.scrollWidth||0);
+      const height = Math.max(viewport.height,root.scrollHeight,body?.scrollHeight||0);
+      if (request.cmd === "tabs.screenshotFullPage") return {...context,rect:{x:0,y:0,width,height}};
+      const element = selectOne(request.selector);
+      const style = win.getComputedStyle(element);
+      if (!element.isConnected || !element.getClientRects().length || style.display==="none" ||
+          ["hidden","collapse"].includes(style.visibility) || element.closest('[hidden],[aria-hidden="true"]'))
+        fail("ELEMENT_HIDDEN","The capture target is not rendered.");
+      const r=element.getBoundingClientRect();
+      const x=Math.floor(r.left+win.scrollX), y=Math.floor(r.top+win.scrollY);
+      const right=Math.ceil(r.right+win.scrollX), bottom=Math.ceil(r.bottom+win.scrollY);
+      if (x<0 || y<0 || right>width || bottom>height || right<=x || bottom<=y)
+        fail("SCREENSHOT_ELEMENT_OUTSIDE_PAGE","The element rectangle is outside the document or empty.");
+      return {...context,rect:{x,y,width:right-x,height:bottom-y}};
     }
 
     function focusTarget(request,message) {
@@ -910,7 +926,7 @@
           case "tabs.setEffort": result = await setEffort(request, message); break;
           case "tabs.getMode": result = getMode(); break;
           case "tabs.setMode": result = await setMode(request, message); break;
-          case "tabs.screenshot": result = screenshotContext(); break;
+          case "tabs.screenshot": case "tabs.screenshotFullPage": case "tabs.screenshotElement": result = screenshotContext(request); break;
           case "tabs.approve": result = await approve(request, message); break;
           case "tabs.key": result = key(request, message); break;
           case "tabs.keySequence": result = keySequence(request,message); break;
