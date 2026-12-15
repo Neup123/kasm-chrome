@@ -33,7 +33,7 @@ const schemas=COMMANDS.map(cmd=>{
   const keys=['id','timeoutMs',...(cmd==='containers.list'?[]:['container']),...FIELDS[cmd]];
   const required=['cmd',...(cmd==='containers.list'?[]:['container'])];
   for(const key of ['tabId','url','text','probe','effort','mode','key','x','y','inspectionId']) if(FIELDS[cmd].includes(key)) required.push(key);
-  if(['tabs.click','tabs.type','tabs.query','tabs.queryAll','tabs.waitFor','tabs.scrollIntoView','tabs.hover','tabs.focus'].includes(cmd)) required.push('selector');
+  if(['tabs.click','tabs.type','tabs.query','tabs.queryAll','tabs.waitFor','tabs.scrollIntoView','tabs.hover','tabs.focus','tabs.screenshotElement'].includes(cmd)) required.push('selector');
   if(cmd==='tabs.waitFor') required.push('condition');
   if(cmd==='tabs.keySequence') required.push('keys');
   const schema={type:'object',additionalProperties:false,properties:{cmd:{const:cmd},...Object.fromEntries(keys.map(k=>[k,properties[k]]))},required};
