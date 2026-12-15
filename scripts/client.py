@@ -88,6 +88,24 @@ def valid_ledger_diagnostics(ledger):
     return (state == 'available' and used < capacity) or (state == 'full' and used >= capacity)
 
 
+def readiness_check(result, minimum_remaining):
+    """Read-only readiness gate; unlike status, returns failure if unsafe to dispatch."""
+    bridge = result.get('bridge')
+    if not isinstance(bridge, dict) or bridge.get('state') != 'ready':
+        return 'Browser bridge is not ready.'
+    pending = result.get('pendingCommands')
+    if type(pending) is not int or pending != 0:
+        return 'Commands are pending or their count is invalid.'
+    ledger = result.get('ledger')
+    if not valid_ledger_diagnostics(ledger):
+        return 'Ledger diagnostics missing or invalid.'
+    if ledger['state'] != 'available':
+        return 'Ledger is full or unavailable; preserve existing history.'
+    if ledger['capacity'] - ledger['used'] < minimum_remaining:
+        return 'Ledger headroom is below the requested minimum; arrange a capacity review.'
+    return None
+
+
 def require_probe(condition, message):
     if not condition:
         raise ProbeFailure(message)
@@ -166,11 +184,15 @@ def run_acceptance(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['status', 'command', 'spec', 'acceptance-before', 'acceptance-after'])
+    parser.add_argument('operation', choices=['status', 'readiness', 'command', 'spec', 'acceptance-before', 'acceptance-after'])
     parser.add_argument('--probe-id')
     parser.add_argument('--expected-version')
     parser.add_argument('--expected-used', type=int)
+    parser.add_argument('--minimum-remaining', type=int, default=None)
     args = parser.parse_args()
+    minimum_remaining = getattr(args, 'minimum_remaining', None)
+    if minimum_remaining is not None and (args.operation != 'readiness' or minimum_remaining < 1):
+        parser.error('--minimum-remaining requires readiness and a positive integer')
     if args.operation.startswith('acceptance-'):
         return run_acceptance(args)
     if any(value is not None for value in (args.probe_id, args.expected_version, args.expected_used)):
@@ -192,13 +214,22 @@ def main():
             body = None
         attempted = True
         try:
-            status, result = exchange(base, key, args.operation, body)
+            status, result = exchange(base, key, 'status' if args.operation == 'readiness' else args.operation, body)
         except UnexpectedRedirect:
             print('API request refused: unexpected redirect; key was not forwarded.', file=sys.stderr)
             if args.operation == 'command':
                 print(UNKNOWN_OUTCOME, file=sys.stderr)
             return 1
         print(json.dumps(result, indent=2, ensure_ascii=False))
+        if args.operation == 'readiness':
+            if status != 200 or result.get('ok') is not True:
+                print('Readiness refused: status request failed.', file=sys.stderr)
+                return 1
+            reason = readiness_check(result['result'], minimum_remaining or 1)
+            if reason:
+                print('Readiness refused: ' + reason + ' Stop new commands; reconcile uncertain outcomes before resuming.', file=sys.stderr)
+                return 1
+            return 0
         if args.operation == 'command' and result['ok'] is False:
             print(UNKNOWN_OUTCOME, file=sys.stderr)
         elif args.operation == 'status' and status == 200:

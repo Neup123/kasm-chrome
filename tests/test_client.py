@@ -288,5 +288,33 @@ class ClientTests(unittest.TestCase):
                 else:
                     self.assertEqual(err,"")
 
+    def test_readiness_gate_is_non_consuming_and_fails_closed(self):
+        for bridge, pending, ledger, minimum, expected in (
+            ("ready",0,{"state":"available","used":90,"capacity":100},10,0),
+            ("ready",0,{"state":"available","used":90,"capacity":100},11,1),
+            ("ready",0,{"state":"full","used":100,"capacity":100},1,1),
+            ("ready",0,{"state":"unavailable","used":None,"capacity":100},1,1),
+            ("ready",0,{"state":"available","used":True,"capacity":100},1,1),
+            ("ready",1,{"state":"available","used":0,"capacity":100},1,1),
+            ("disconnected",0,{"state":"available","used":0,"capacity":100},1,1),
+        ):
+            with self.subTest(bridge=bridge,pending=pending,ledger=ledger,minimum=minimum):
+                reply = {"ok":True,"result":{"bridge":{"state":bridge},
+                    "pendingCommands":pending,"ledger":ledger}}
+                def respond(req, timeout):
+                    self.assertIsNone(req.data)
+                    self.assertTrue(req.full_url.endswith("/status"))
+                    return Response(reply)
+                args = client.argparse.Namespace(operation="readiness",probe_id=None,
+                    expected_version=None,expected_used=None,minimum_remaining=minimum)
+                with patch.object(client.argparse.ArgumentParser,"parse_args",return_value=args):
+                    code,out,err,calls = self.invoke(None,respond,operation="readiness")
+                self.assertEqual((code,calls),(expected,1))
+                self.assertEqual(json.loads(out),reply)
+                if expected:
+                    self.assertIn("reconcile uncertain outcomes",err)
+                else:
+                    self.assertEqual(err,"")
+
 if __name__ == "__main__":
     unittest.main()
