@@ -863,3 +863,33 @@ test('general link and image inventories strip URL query and fragment and omit i
     assert.equal(images.items[1].url,null);
   } finally { h.close(); }
 });
+
+test('focus and selected keyboard chords use the intended element and stop after focus changes', async()=>{
+  const h=harness('<input id="a"><input id="b"><input id="pw" type="password">');
+  try {
+    const a=h.document.querySelector('#a'),b=h.document.querySelector('#b'),seen=[];
+    assert.equal((await h.command('tabs.focus',{selector:'#a'})).result.focused,true);
+    assert.equal(h.document.activeElement,a);
+    assert.equal((await h.command('tabs.focus',{selector:'#pw'})).error.code,'CREDENTIAL_INPUT_FORBIDDEN');
+    assert.equal((await h.command('tabs.key',{selector:'#b',key:'Enter'})).error.code,'FOCUS_REQUIRED');
+    a.addEventListener('keydown',e=>seen.push(e.key));
+    assert.equal((await h.command('tabs.keySequence',{selector:'#a',keys:['Space','Ctrl+A']})).ok,true);
+    assert.deepEqual(seen,[' ','a']);
+    a.addEventListener('keydown',()=>b.focus(),{once:true});
+    assert.equal((await h.command('tabs.keySequence',{selector:'#a',keys:['Enter','Tab']})).error.code,'FOCUS_CHANGED');
+    assert.deepEqual(seen,[' ','a','Enter']);
+  } finally { h.close(); }
+});
+test('hover emits synthetic mouse events only on an unobstructed target',async()=>{
+  const h=harness('<button id="a">A</button><button id="b">B</button>');
+  try {
+    const a=h.document.querySelector('#a'),b=h.document.querySelector('#b'),seen=[];
+    a.getBoundingClientRect=()=>({left:10,top:10,width:20,height:20});
+    h.document.elementFromPoint=()=>a;
+    for(const name of ['mouseover','mouseenter','mousemove','click'])a.addEventListener(name,e=>seen.push([name,e.isTrusted]));
+    assert.equal((await h.command('tabs.hover',{selector:'#a'})).result.synthetic,true);
+    assert.deepEqual(seen,[['mouseover',false],['mouseenter',false],['mousemove',false]]);
+    h.document.elementFromPoint=()=>b;
+    assert.equal((await h.command('tabs.hover',{selector:'#a'})).error.code,'ELEMENT_OCCLUDED');
+  } finally { h.close(); }
+});
