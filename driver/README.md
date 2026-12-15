@@ -227,3 +227,9 @@ All commands retain named-container, origin and document/deadline guards. Synthe
 - Both accept the existing `scale` values and return the JPEG result plus the captured CSS-pixel `rect`. Geometry is measured before and after capture. Existing origin, container, sensitive-page, navigation, deadline and response-size guards apply. Excessive dimensions or area fail closed; try a smaller scale where appropriate.
 
 Uses Firefox's native [ImageDetails.rect](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails) API; no stitching, new permission or arbitrary caller-supplied rectangle. Unit tests cover geometry, routing and refusal paths; actual offscreen rendering requires browser verification.
+
+### Page metadata and frame inventory
+
+- `tabs.pageMetadata`: top-level page title, URL (without query or fragment), document readiness, language, content type, charset, viewport/document dimensions, scroll position, device pixel ratio and frame count.
+- `tabs.listFrames`: up to 100 top-level embedding elements, in DOM order, including ID, name, title, source reference, sandbox/inline flags, bounding rectangle and visibility. Source URLs omit credentials, query and fragment; inline and unsupported source schemes return null. The response includes total and truncation.
+- Frame inventory describes the embedding elements, not the live frame navigation tree. It never reads frame contents or executes commands in child frames. All existing tab and document guards remain in effect.
