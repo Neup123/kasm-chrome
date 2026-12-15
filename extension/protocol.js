@@ -18,7 +18,7 @@
   const COMMANDS = Object.freeze([
     'containers.ensure', 'containers.list', 'tabs.create', 'tabs.navigate',
     'tabs.close', 'tabs.list', 'tabs.readText', 'tabs.eval', 'tabs.click', 'tabs.type',
-    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.scroll', 'tabs.listLinks', 'tabs.listImages', 'tabs.hover', 'tabs.focus', 'tabs.keySequence', 'tabs.screenshotFullPage', 'tabs.screenshotElement'
+    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.scroll', 'tabs.listLinks', 'tabs.listImages', 'tabs.hover', 'tabs.focus', 'tabs.keySequence', 'tabs.screenshotFullPage', 'tabs.screenshotElement', 'tabs.pageMetadata', 'tabs.listFrames'
   ]);
   const COLORS = Object.freeze(['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar']);
   const ICONS = Object.freeze(['fingerprint', 'briefcase', 'dollar', 'cart', 'circle', 'gift', 'vacation', 'food']);
@@ -45,7 +45,8 @@
     'tabs.mapInteractive': ['tabId'], 'tabs.query': ['tabId','selector'], 'tabs.queryAll': ['tabId','selector'],
     'tabs.waitFor': ['tabId','selector','condition'], 'tabs.scrollIntoView': ['tabId','selector'],
     'tabs.scroll': ['tabId','selector','deltaX','deltaY'], 'tabs.listLinks': ['tabId'], 'tabs.listImages': ['tabId'],
-    'tabs.hover': ['tabId','selector'], 'tabs.focus': ['tabId','selector'], 'tabs.keySequence': ['tabId','selector','keys']
+    'tabs.hover': ['tabId','selector'], 'tabs.focus': ['tabId','selector'], 'tabs.keySequence': ['tabId','selector','keys'],
+    'tabs.pageMetadata': ['tabId'], 'tabs.listFrames': ['tabId']
   });
 
   class ProtocolError extends Error {
