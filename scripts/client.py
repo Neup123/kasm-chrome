@@ -70,9 +70,13 @@ def exchange(base, key, operation, body=None):
     return status, result
 
 
+class ProbeFailure(ValueError):
+    """Only fixed, locally authored diagnostic messages may be exposed."""
+
+
 def require_probe(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise ProbeFailure(message)
 
 
 def acceptance_probe(request, phase, probe_id, version, expected_used):
@@ -106,8 +110,12 @@ def acceptance_probe(request, phase, probe_id, version, expected_used):
             require_probe(status == 200 and reply.get('ok') is True and isinstance(reply.get('result'), list),
                           'Read probe did not succeed')
 
+    require_probe(phase in ('before', 'after'), 'Invalid acceptance phase')
     baseline, capacity = count()
     require_probe(baseline == expected_used, 'Unexpected ledger baseline; keep clients quiesced')
+    # Leave capacity for normal operations; before must also leave room for after.
+    required_headroom = 3 if phase == 'before' else 2
+    require_probe(capacity - baseline >= required_headroom, 'Insufficient ledger headroom for acceptance; arrange capacity review')
     if phase == 'before':
         print('Probe ID: ' + probe_id, file=sys.stderr, flush=True)
         command(probe_id)
@@ -136,6 +144,9 @@ def run_acceptance(args):
                                   args.expected_version, args.expected_used)
         print(json.dumps(result, indent=2))
         return 0
+    except ProbeFailure as error:
+        print('Acceptance refused: ' + str(error) + '. Keep clients quiesced; inspect ledger and probe ID before any new request.', file=sys.stderr)
+        return 1
     except (KeyError, OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         print('Acceptance failed. Keep clients quiesced; inspect ledger and probe ID before any new request. No raw response or secret was printed.', file=sys.stderr)
         return 1

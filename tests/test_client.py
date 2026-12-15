@@ -222,5 +222,36 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(json.loads(out),reply)
             self.assertIn(warning,err)
 
+    def test_acceptance_preserves_headroom_and_refuses_unknown_phase(self):
+        probe = "12345678-1234-4234-8234-123456789abc"
+        for phase, used, capacity, expected_calls in (
+            ("before",98,100,1), ("after",99,100,1), ("typo",1,100,0)):
+            ready = {"ok":True,"result":{"bridge":{"state":"ready","extensionVersion":"0.1.4"},
+                "pendingCommands":0,"ledger":{"state":"available","used":used,"capacity":capacity}}}
+            request = unittest.mock.Mock(return_value=(200,ready))
+            with self.assertRaises(client.ProbeFailure):
+                client.acceptance_probe(request,phase,probe,"0.1.4",used)
+            self.assertEqual(request.call_count,expected_calls)
+            if expected_calls:
+                request.assert_called_once_with("status")
+
+    def test_acceptance_reports_safe_specific_reason_but_not_raw_error(self):
+        probe = "12345678-1234-4234-8234-123456789abc"
+        args = client.argparse.Namespace(operation="acceptance-before",probe_id=probe,
+            expected_version="0.1.4",expected_used=0)
+        reply = {"ok":True,"result":{"bridge":{"state":"disconnected","extensionVersion":"private-value"},
+            "pendingCommands":0,"ledger":{"state":"available","used":0,"capacity":100}}}
+        with patch.object(client.argparse.ArgumentParser,"parse_args",return_value=args):
+            code,out,err,calls = self.invoke(None,lambda *a, **kw: Response(reply))
+        self.assertEqual((code,calls),(1,1))
+        self.assertIn("Bridge not ready or version differs",err)
+        self.assertNotIn("private-value",out+err)
+        def fail(req, timeout):
+            raise ValueError("private-value")
+        with patch.object(client.argparse.ArgumentParser,"parse_args",return_value=args):
+            code,out,err,calls = self.invoke(None,fail)
+        self.assertEqual((code,calls),(1,1))
+        self.assertNotIn("private-value",out+err)
+
 if __name__ == "__main__":
     unittest.main()
