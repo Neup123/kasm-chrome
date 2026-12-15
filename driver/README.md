@@ -210,3 +210,12 @@ Production startup requires a dedicated mounted ledger. A new empty volume is
 initialized only with `KASM_DRIVER_LEDGER_BOOTSTRAP=1`; existing valid history
 reopens with either flag. Set the flag to `0` after initial acceptance. Missing,
 foreign, interrupted or corrupt storage refuses startup; see the deployment guide.
+
+### General input controls
+
+- `tabs.focus` with `selector`: requires one visible, enabled, non-credential element and verifies document focus without scrolling.
+- `tabs.hover` with `selector`: requires an unobstructed center inside the viewport; scroll first if needed. Emits synthetic pointer/mouse events, not native cursor movement or CSS :hover.
+- `tabs.key` accepts an optional `selector` to require existing focus on that exact element. Space and Insert are supported in addition to the existing keys.
+- `tabs.keySequence` accepts `keys` (1–16 supported chords) and an optional `selector`. Each chord dispatches down/up events; the sequence stops before the next chord if focus changes. Inspect the document after partial failure; do not blindly replay a sequence.
+
+All commands retain named-container, origin and document/deadline guards. Synthetic keyboard events do not guarantee native editing or application acceptance.
