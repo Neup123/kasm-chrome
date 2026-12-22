@@ -367,7 +367,11 @@ function createDriver(input) {
 function serveFixture(req, res, url, hosts) {
   if (req.method !== 'GET' || !hosts.has(req.headers.host) || hasForwardingHeaders(req)) return json(res, 404, errorReply(null, 'NOT_FOUND', 'Unknown endpoint.'));
   const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'" };
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; img-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'" };
+  if (url.pathname === '/fixtures/pixel.svg') {
+    res.writeHead(200, { ...headers, 'Content-Type': 'image/svg+xml' });
+    return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><rect width="8" height="6" fill="#2875ad"/></svg>');
+  }
   if (url.pathname === '/fixtures/session.js') {
     const body = fs.readFileSync(path.join(__dirname, 'fixture.js'));
     res.writeHead(200, { ...headers, 'Content-Type': 'application/javascript; charset=utf-8' });
@@ -384,7 +388,11 @@ function serveFixture(req, res, url, hosts) {
 <label for="composer">Textarea composer</label><textarea id="composer"></textarea>
 <label for="rich-composer">Editable composer</label><div id="rich-composer" role="textbox" contenteditable="true" aria-label="Editable composer"></div>
 <button id="send" type="button">Send placeholder</button><output id="sent" aria-live="polite"></output>
-<p id="events">Input events: 0</p></main><script src="/fixtures/session.js"></script></html>`;
+<p id="events">Input events: 0</p>
+<section id="fixture-item"><span class="title">Original fixture</span><button class="menu" type="button">Options</button><output class="state">Unpinned; active</output></section>
+<section id="fixture-neighbor"><span class="title">Neighbor fixture</span><button class="menu" type="button">Options</button></section>
+<img id="fixture-image" src="/fixtures/pixel.svg" alt="Synthetic image">
+</main><script src="/fixtures/session.js"></script></html>`;
   res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
   res.end(body);
 }
