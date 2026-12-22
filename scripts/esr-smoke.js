@@ -192,6 +192,18 @@ async function main(){
   assert.equal(png.readUInt32BE(20),6);
   assert.equal((await request('/commands',{cmd:'tabs.extractImage',container:b.name,tabId:ta.tabId,selector:'#fixture-image'})).body.error?.code,'CONTAINER_MISMATCH');
   console.log('PASS: real ESR same-origin PNG extraction, decoded dimensions, bytes and wrong-container rejection');
+  for (const [selector, expected] of [
+    ['#nonexistent-fixture-image','ELEMENT_NOT_FOUND'],
+    ['#fixture-item, #fixture-image','ELEMENT_AMBIGUOUS'],
+    ['#fixture-item','IMAGE_REQUIRED'],
+    ['[','INVALID_SELECTOR']
+  ]) {
+    const rejected = await request('/commands',{cmd:'tabs.extractImage',...scope,selector});
+    assert.equal(rejected.body.ok,false);
+    assert.equal(rejected.body.error?.code,expected,selector);
+    assert.equal(Object.hasOwn(rejected.body,'result'),false,'Failed extraction must not return pixels');
+  }
+  console.log('PASS: real ESR image extraction rejects missing, ambiguous, non-image and invalid selectors without pixel payload');
   await command('tabs.key',{container:a.name,tabId:ta.tabId,key:'Escape'});
   await read(a.name,ta.tabId,'Key event: Escape');
   for(const [cmd,fields] of [['tabs.approve',{service:'GitHub'}],['tabs.setEffort',{effort:'High'}],['tabs.getMode',{}],['tabs.setMode',{mode:'Chat'}]]) {
