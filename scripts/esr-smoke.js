@@ -161,6 +161,37 @@ async function main(){
   await command('tabs.click',{container:a.name,tabId:ta.tabId,selector:'#send'});
   await read(a.name,ta.tabId,'Sent placeholder: ESR synthetic test');
   console.log('PASS: type click and readback');
+  const scope = {container:a.name,tabId:ta.tabId};
+  const click = selector => command('tabs.click',{...scope,selector});
+  const text = async selector => (await command('tabs.readText',{...scope,selector})).text;
+  assert.equal((await request('/commands',{cmd:'tabs.click',...scope,selector:'.menu'})).body.error?.code,'ELEMENT_AMBIGUOUS');
+  await click('#fixture-item .menu');
+  await click('#fixture-item .rename');
+  await command('tabs.type',{...scope,selector:'#fixture-item .editor',text:'Renamed fixture',clear:true});
+  await click('#fixture-item .save');
+  assert.equal(await text('#fixture-item .title'),'Renamed fixture');
+  for(const [action,forward,back] of [['pin','Pinned; active','Unpinned; active'],['archive','Unpinned; archived','Unpinned; active']]){
+    for(const expected of [forward,back]){
+      await click('#fixture-item .menu');
+      await click('#fixture-item .'+action);
+      assert.equal(await text('#fixture-item .state'),expected);
+    }
+  }
+  assert.equal(await text('#fixture-neighbor .title'),'Neighbor fixture');
+  assert.equal((await command('tabs.readText',{container:b.name,tabId:tb.tabId,selector:'#fixture-item .title'})).text,'Original fixture');
+  console.log('PASS: real ESR rename, pin/unpin, archive/unarchive and neighbor/container isolation');
+  const image = await until(async()=>command('tabs.extractImage',{...scope,selector:'#fixture-image'}),'decoded fixture image',30000);
+  assert.equal(image.mimeType,'image/png');
+  assert.equal(image.encoding,'base64');
+  assert.deepEqual([image.width,image.height],[8,6]);
+  const png = Buffer.from(image.base64,'base64');
+  assert.equal(png.length,image.bytes);
+  assert.ok(png.length<=300000);
+  assert.deepEqual([...png.subarray(0,8)],[137,80,78,71,13,10,26,10]);
+  assert.equal(png.readUInt32BE(16),8);
+  assert.equal(png.readUInt32BE(20),6);
+  assert.equal((await request('/commands',{cmd:'tabs.extractImage',container:b.name,tabId:ta.tabId,selector:'#fixture-image'})).body.error?.code,'CONTAINER_MISMATCH');
+  console.log('PASS: real ESR same-origin PNG extraction, decoded dimensions, bytes and wrong-container rejection');
   await command('tabs.key',{container:a.name,tabId:ta.tabId,key:'Escape'});
   await read(a.name,ta.tabId,'Key event: Escape');
   for(const [cmd,fields] of [['tabs.approve',{service:'GitHub'}],['tabs.setEffort',{effort:'High'}],['tabs.getMode',{}],['tabs.setMode',{mode:'Chat'}]]) {
