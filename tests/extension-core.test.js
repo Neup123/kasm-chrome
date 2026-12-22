@@ -333,3 +333,23 @@ test('rectangular screenshot rejects changed geometry and oversized areas',async
   await assert.rejects(huge.router.dispatch(request('tabs.screenshotFullPage',{tabId:11})),{code:'SCREENSHOT_VIEWPORT_TOO_LARGE'});
   assert.equal(huge.calls.filter(c=>c[0]==='capture').length,0);
 });
+
+test('image extraction injects its helper only in the named target and refuses navigation during injection', async () => {
+  const h=harness();
+  await assert.rejects(h.router.dispatch(request('tabs.extractImage',{tabId:22,selector:'img'})),{code:'CONTAINER_MISMATCH'});
+  assert.equal(h.calls.length,0);
+  await h.router.dispatch(request('tabs.extractImage',{tabId:11,selector:'img'}));
+  assert.deepEqual(h.calls.filter(c=>c[0]==='inject').map(c=>c[2].file),['/protocol.js','/image-extraction.js','/content.js']);
+  const sent=h.calls.find(c=>c[0]==='send');
+  assert.equal(sent[1],11);
+  assert.equal(sent[2].command.selector,'img');
+  assert.equal(sent[2].documentToken,'document-1');
+  const moved=harness(),inject=moved.browser.tabs.executeScript;
+  moved.browser.tabs.executeScript=async(id,args)=>{
+    const result=await inject(id,args);
+    if(args.file==='/image-extraction.js') moved.tabs.get(id).url='https://chatgpt.com/c/changed';
+    return result;
+  };
+  await assert.rejects(moved.router.dispatch(request('tabs.extractImage',{tabId:11,selector:'img'})),{code:'TARGET_CHANGED'});
+  assert.equal(moved.calls.some(c=>c[0]==='send'),false);
+});
