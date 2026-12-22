@@ -25,7 +25,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function harness(t, overrides = {}) {
   const logs = [];
   const driver = createDriver({ apiKey: API_KEY, wsToken: WS_TOKEN, log: entry => logs.push(entry),
-    fixtureHosts: ['driver:8080'], ...overrides });
+    fixtureHosts: ['driver:8080'], ledgerPath: ':memory:', ...overrides });
   const address = await driver.listen(0, '127.0.0.1');
   t.after(() => driver.close());
   return { driver, logs, base: `http://127.0.0.1:${address.port}`, ws: `ws://127.0.0.1:${address.port}/ws` };
@@ -113,6 +113,7 @@ test('agent API requires its key, rejects browser origins, sends no CORS headers
   const status = await api(h, '/status');
   assert.equal(status.status, 200);
   assert.equal(status.body.result.bridge.state, 'disconnected');
+  assert.deepEqual(status.body.result.ledger, {state:'available',used:0,capacity:1_000_000});
   assert.equal((await api(h, '/status?token=' + WS_TOKEN)).status, 400);
   const health = await fetch(h.base + '/healthz');
   assert.deepEqual(await health.json(), { ok: true });
@@ -296,6 +297,9 @@ test('HTTP body and concurrent work limits reject without dispatching excess wor
   const second = await post(h, { id: 'capacity-two', cmd: 'containers.list' });
   assert.equal(second.status, 429);
   assert.equal(second.body.error.code, 'BUSY');
+  assert.deepEqual((await api(h,'/status')).body.result.ledger,{state:'full',used:1,capacity:1});
+  assert.equal((await fetch(h.base+'/healthz')).status,503);
+  assert.equal((await post(h,{id:'capacity-one',cmd:'containers.list'})).status,409);
   ws.send(JSON.stringify({ id: 'capacity-one', ok: true, result: [] }));
   assert.equal((await first).status, 200);
   const chunked = await new Promise((resolve, reject) => {
@@ -372,4 +376,176 @@ test('coordinate commands transit authenticated HTTP/WS and remain replay protec
     assert.equal((await post(h,command)).status,409);
   }
   ws.close();
+});
+
+test('mode and screenshot commands transit the authenticated driver and preserve replay guard',async t=>{
+  const h=await harness(t),ws=await browser(h);
+  for(const [i,cmd,fields,result] of [
+    [1,'tabs.getMode',{}, {mode:'Chat',verified:true}],
+    [2,'tabs.setMode',{mode:'Work'}, {mode:'Work',previous:'Chat',changed:true,verified:true}],
+    [3,'tabs.screenshot',{scale:0.5},{mimeType:'image/jpeg',dataUrl:'data:image/jpeg;base64,/9j/2Q==',viewport:{width:1024,height:768},scale:0.5}]
+  ]){
+    const command={id:'mode-shot-'+i,cmd,container:'ChatGPT 1',tabId:1,...fields};
+    const r=await roundTrip(h,ws,command,result);
+    assert.equal(r.response.status,200);assert.equal(r.dispatched.cmd,cmd);
+    assert.equal((await post(h,command)).status,409);
+  }
+  assert.equal((await post(h,{id:'bad-mode',cmd:'tabs.setMode',container:'ChatGPT 1',tabId:1,mode:'Pro'})).status,400);
+  assert.equal((await post(h,{id:'bad-scale',cmd:'tabs.screenshot',container:'ChatGPT 1',tabId:1,scale:2})).status,400);
+  ws.close();
+});
+
+// The real driver HTTP/WS boundary is exercised with a separately killed Node
+// process. The WebSocket peer is synthetic; full Firefox is covered in hosted CI.
+test('durable acceptance survives SIGKILL after dispatch and rejects exact and rebound IDs without browser frames', { timeout: 30000 }, async t => {
+  const { spawn } = require('node:child_process');
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-kill-'));
+  const ledgerPath = path.join(dir, 'acceptance.sqlite');
+  require('../driver/acceptance-ledger.js').initializeAcceptanceLedger(ledgerPath);
+  const children = [];
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill('SIGKILL');
+        await exited;
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  async function start() {
+    const child = spawn(process.execPath, ['-e', [
+      'const {createDriver}=require("./driver/server.js");',
+      'const d=createDriver({apiKey:process.env.TEST_API,wsToken:process.env.TEST_WS,ledgerPath:process.env.TEST_LEDGER,log:()=>{}});',
+      'd.listen(0,"127.0.0.1").then(a=>process.send(a.port));'
+    ].join('')], { cwd: path.join(__dirname, '..'), env: { ...process.env, TEST_API: API_KEY,
+      TEST_WS: WS_TOKEN, TEST_LEDGER: ledgerPath }, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    children.push(child);
+    const port = await Promise.race([
+      once(child, 'message').then(([port]) => port),
+      once(child, 'exit').then(() => { throw new Error('Ledger child exited before listen'); }),
+    ]);
+    return { child, base: 'http://127.0.0.1:' + port, ws: 'ws://127.0.0.1:' + port + '/ws' };
+  }
+  const first = await start();
+  const ws = await browser(first);
+  const completed = { id: 'durable-read', cmd: 'containers.list' };
+  assert.equal((await roundTrip(first, ws, completed, [])).response.status, 200);
+  const mutation = { id: 'durable-pending', cmd: 'tabs.type', container: 'Private Container',
+    tabId: 1, selector: '#private-selector', text: 'private-test-composer-marker' };
+  const received = once(ws, 'message');
+  const pending = post(first, mutation).then(() => 'response', () => 'transport');
+  await received;
+  // Independently read the on-disk database while the command remains pending.
+  const reader = new DatabaseSync(ledgerPath, { readOnly: true });
+  const expected = crypto.createHash('sha256').update(mutation.id).digest('hex');
+  assert.equal(reader.prepare('SELECT digest FROM accepted WHERE digest=?').get(expected).digest, expected);
+  assert.deepEqual(reader.prepare('PRAGMA table_info(accepted)').all().map(row => row.name), ['seq', 'digest', 'accepted_at']);
+  reader.close();
+  assert.equal(fs.statSync(ledgerPath).mode & 0o777, 0o600);
+  for (const value of [API_KEY, WS_TOKEN, mutation.text, mutation.selector, mutation.container, mutation.id])
+    assert.equal(fs.readFileSync(ledgerPath).includes(Buffer.from(value)), false);
+  const exited = once(first.child, 'exit');
+  first.child.kill('SIGKILL');
+  assert.equal((await exited)[1], 'SIGKILL');
+  assert.equal(await pending, 'transport');
+  const second = await start();
+  const replacement = await browser(second);
+  const seen = [];
+  replacement.on('message', raw => seen.push(JSON.parse(raw.toString()).id));
+  for (const request of [completed, mutation, { ...mutation, tabId: 2 }]) {
+    const denied = await post(second, request);
+    assert.equal(denied.status, 409);
+    assert.equal(denied.body.error.code, 'DUPLICATE_ID');
+    assert.match(denied.body.error.message, /outcome may be unknown/);
+  }
+  assert.equal((await roundTrip(second, replacement, { id: 'new-read', cmd: 'containers.list' }, [])).response.status, 200);
+  assert.deepEqual(seen, ['new-read']);
+});
+
+test('ledger write failure latches command dispatch and health closed; no memory fallback', async t => {
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-fault-'));
+  const ledgerPath = path.join(dir, 'acceptance.sqlite');
+  require('../driver/acceptance-ledger.js').initializeAcceptanceLedger(ledgerPath);
+  const h = await harness(t, { ledgerPath });
+  const ws = await browser(h);
+  const seen = [];
+  ws.on('message', raw => seen.push(JSON.parse(raw.toString()).id));
+  const fault = new DatabaseSync(ledgerPath);
+  t.after(() => { fault.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  fault.exec("CREATE TRIGGER force_write_failure BEFORE INSERT ON accepted BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END;");
+  const request = { id: 'blocked-mutation', cmd: 'tabs.click', container: 'ChatGPT 1', tabId: 1, selector: '#send' };
+  const denied = await post(h, request);
+  assert.equal(denied.status, 503);
+  assert.equal(denied.body.error.code, 'LEDGER_UNAVAILABLE');
+  assert.equal(fault.prepare('SELECT COUNT(*) AS n FROM accepted').get().n, 0);
+  fault.exec('DROP TRIGGER force_write_failure');
+  assert.equal((await post(h, { ...request, id: 'still-blocked' })).body.error.code, 'LEDGER_UNAVAILABLE');
+  assert.equal((await fetch(h.base + '/healthz')).status, 503);
+  assert.deepEqual((await api(h,'/status')).body.result.ledger,{state:'unavailable',used:null,capacity:1_000_000});
+  assert.equal(h.logs.filter(x=>x.event==='ledger_unavailable').length,1);
+  assert.deepEqual(seen, []);
+});
+
+test('append-only capacity survives reopen and corrupt or empty existing ledger is refused', () => {
+  const { openAcceptanceLedger, initializeAcceptanceLedger, ACCEPTANCE } = require('../driver/acceptance-ledger.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-capacity-'));
+  const file = path.join(dir, 'acceptance.sqlite');
+  try {
+    assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    assert.equal(fs.existsSync(file), false);
+    initializeAcceptanceLedger(file);
+    assert.throws(() => initializeAcceptanceLedger(file), /initialization refused/);
+    let ledger = openAcceptanceLedger(file, 2);
+    assert.equal(ledger.reserve('one'), ACCEPTANCE.ACCEPTED);
+    assert.equal(ledger.reserve('two'), ACCEPTANCE.ACCEPTED);
+    ledger.close();
+    ledger = openAcceptanceLedger(file, 2);
+    assert.equal(ledger.reserve('one'), ACCEPTANCE.DUPLICATE);
+    assert.equal(ledger.reserve('three'), ACCEPTANCE.FULL);
+    assert.equal(ledger.has('three'), false);
+    ledger.close();
+    assert.throws(() => initializeAcceptanceLedger(file), /initialization refused/);
+    fs.writeFileSync(file, 'invalid database');
+    assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    fs.writeFileSync(file, '');
+    assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    assert.throws(() => initializeAcceptanceLedger(file), /initialization refused/);
+    fs.unlinkSync(file);
+    assert.throws(() => openAcceptanceLedger(file), /could not be opened safely/);
+    assert.equal(fs.existsSync(file), false);
+    assert.throws(() => openAcceptanceLedger(path.join(dir, 'missing', 'db')), /could not be opened safely/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ledger diagnostics are authenticated, non-consuming and latch closed on a read fault', async t => {
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kasm-ledger-status-'));
+  const ledgerPath = path.join(dir,'acceptance.sqlite');
+  require('../driver/acceptance-ledger.js').initializeAcceptanceLedger(ledgerPath);
+  const h = await harness(t,{ledgerPath,settings:{maxReplayEntries:3}});
+  const ws = await browser(h);
+  const diagnostic=async()=> (await api(h,'/status')).body.result.ledger;
+  assert.deepEqual(await diagnostic(),{state:'available',used:0,capacity:3});
+  await roundTrip(h,ws,{id:'one-status-test',cmd:'containers.list'},[]);
+  for(let i=0;i<3;i++){
+    assert.deepEqual(await diagnostic(),{state:'available',used:1,capacity:3});
+    assert.equal((await fetch(h.base+'/healthz')).status,200);
+  }
+  assert.equal((await api(h,'/status',{key:null})).status,401);
+  assert.equal(JSON.stringify(await diagnostic()).includes('one-status-test'),false);
+  const fault=new DatabaseSync(ledgerPath);
+  t.after(()=>{fault.close();fs.rmSync(dir,{recursive:true,force:true});});
+  fault.exec('ALTER TABLE accepted RENAME TO unavailable_for_test');
+  assert.deepEqual(await diagnostic(),{state:'unavailable',used:null,capacity:3});
+  fault.exec('ALTER TABLE unavailable_for_test RENAME TO accepted');
+  const frames=[];
+  ws.on('message',raw=>frames.push(JSON.parse(raw.toString()).id));
+  assert.equal((await post(h,{id:'no-dispatch',cmd:'containers.list'})).body.error.code,'LEDGER_UNAVAILABLE');
+  assert.deepEqual(await diagnostic(),{state:'unavailable',used:null,capacity:3});
+  assert.equal((await fetch(h.base+'/healthz')).status,503);
+  assert.equal(h.logs.filter(x=>x.event==='ledger_unavailable').length,1);
+  assert.deepEqual(frames,[]);
 });

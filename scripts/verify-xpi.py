@@ -48,9 +48,15 @@ def verify(path, source, require_signature=False, metadata=None):
             raise ValueError('Incorrect extension identity or manifest version.')
         if manifest.get('background', {}).get('persistent') is not True:
             raise ValueError('A persistent background page is required.')
-        hosts = {p for p in manifest.get('permissions', []) if '://' in p or p == '<all_urls>'}
-        if hosts != {'https://chatgpt.com/*', 'http://driver/*'}:
-            raise ValueError('Host permissions exceed or differ from the required origins.')
+        # Firefox captureTab needs <all_urls>; the reviewed runtime still
+        # restricts operations to the named container and two exact origins.
+        # Reject any additional required or optional browser privileges.
+        permissions = manifest.get('permissions', [])
+        required = {'contextualIdentities', 'cookies', 'storage', '<all_urls>'}
+        if set(permissions) != required or len(permissions) != len(required):
+            raise ValueError('Permissions differ from the reviewed unattended capture contract.')
+        if any(manifest.get(key) for key in ('optional_permissions', 'host_permissions', 'optional_host_permissions')):
+            raise ValueError('Additional host or optional permissions are forbidden.')
         classic = {'META-INF/manifest.mf', 'META-INF/mozilla.sf', 'META-INF/mozilla.rsa'}
         cose = {'META-INF/cose.manifest', 'META-INF/cose.sig'}
         signature_present = classic <= signature_names or cose <= signature_names

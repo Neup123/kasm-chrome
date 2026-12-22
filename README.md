@@ -1,13 +1,18 @@
 # Kasm Firefox Agent Driver
 
-Operate an existing Kasm Firefox browser through a private driver and a signed
-Manifest V2 companion extension. Named Firefox containers keep sessions apart
+Operate an existing Kasm Firefox browser through a private driver and a
+Manifest V2 companion extension. The dedicated managed ESR build installs the
+reviewed source unsigned; the separate standard Firefox Release build uses
+a signed package. Named Firefox containers keep sessions apart
 inside the existing browser and persistent home volume.
 
-**Release status:** Firefox runtime fixes have passed a local browser test.
-The new 0.1.1 source requires a matching AMO-signed extension before the
-Kasm image builds. The previous 0.1.0 XPI must not be reused. See
-[verification](docs/VERIFICATION.md) for the boundary of the local test.
+**Production ESR deployment:** use [the ESR guide](docs/ESR-EXPERIMENT.md) and
+`docker-compose.esr.yml`. It retains production topology and the existing
+external home volume, and requires the actual existing profile path in
+`KASM_FIREFOX_PROFILE` (relative to /home/kasm-user). The isolated test stack uses `docker-compose.esr-test.yml`. The browser image packages the extension from
+source and installs it using the existing enterprise policy; no AMO signing
+step is required. Standard Firefox Release still requires a source-matching
+signed XPI. See [verification](docs/VERIFICATION.md) for earlier test history.
 
 ## How it works
 
@@ -25,7 +30,7 @@ flowchart TD
     Firefox --> Containers["Named Firefox containers in the existing browser"]
     Vault["Vault: runtime managed-storage secret"] --> Firefox
     Vault --> Driver
-    Policy["Custom image: policy and signed XPI"] --> Firefox
+    Policy["Custom image: policy and source-verified XPI"] --> Firefox
 ```
 
 The driver exposes no host port. `/ws`, placeholder pages and the XPI have no
@@ -96,6 +101,9 @@ container IDs when issuing subsequent commands.
 | `tabs.type` | `container`, `tabId`, `selector`, `text` | `clear` | Native setter/editing plus input/change events; verify retained text |
 
 | `tabs.setEffort` | `container`, `tabId`, `effort` | None | Verified composer effort label |
+| `tabs.getMode` | `container`, `tabId` | None | Verified Chat/Work selection |
+| `tabs.setMode` | `container`, `tabId`, `mode` | None | Explicit Chat or Work with readback |
+| `tabs.screenshot` | `container`, `tabId` | `scale` | Bounded native JPEG of the exact named tab, without local interaction |
 | `tabs.approve` | `container`, `tabId` | `service` | Inspect prompt or explicitly grant full-conversation authority |
 | `tabs.key` | `container`, `tabId`, `key` | None | Synthetic DOM keydown/keyup |
 
@@ -109,9 +117,13 @@ checked immediately before the action. DOM commands additionally bind to a
 specific document token and URL, preventing a navigation from retargeting an
 in-flight action. Default-store tabs and unrelated origins are excluded.
 
-Host permissions are exactly `https://chatgpt.com/*` and `http://driver/*`.
-Runtime validation restricts the latter to `http://driver:8080`. No broad
-`<all_urls>` or browser-wide tab-reading permission is requested.
+Firefox requires the install-time `<all_urls>` host permission for unattended
+native `tabs.captureTab` capture. This is broader browser privilege than the
+two permitted command origins. The runtime allowlist remains exactly
+`https://chatgpt.com` and `http://driver:8080`; arbitrary sites, private/default
+stores, arbitrary code and browser chrome are outside command scope. No
+additional `tabs`, debugger, native messaging, activeTab or optional permission
+is requested. See the [operator guide](docs/OPERATIONS.md#mode-and-screenshots).
 
 ### The `tabs.eval` signing limitation
 
@@ -141,9 +153,12 @@ JSON
 
 A timeout or connection loss after dispatch means the action **may already
 have run**. Inspect the page before issuing another mutation. Reconnect does
-not replay requests. Accepted IDs are retained for 15 minutes in driver memory;
-restart resets that cache, so callers must not rely on it for persistent
-exactly-once delivery.
+not replay requests. Accepted IDs are durably reserved before dispatch in the
+separate driver ledger volume. Same-ID retries are refused across restarts;
+this is at-most-once acceptance, not proof of exactly-once effect. Use a unique
+caller-generated ID and inspect ambiguous outcomes before any new action.
+For a new ledger, configure the first-deployment opt-in and dedicated volume;
+the driver initializes it on startup. See the [deployment guide](docs/DEPLOYMENT.md#first-start-ledger-bootstrap).
 
 ## Build, sign and deploy
 

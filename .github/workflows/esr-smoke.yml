@@ -3,8 +3,8 @@ on:
   push:
     branches: ['test/firefox-esr-private']
   pull_request:
-    branches: [main]
-    paths: ['extension/**', 'driver/**', 'scripts/esr-smoke.js', 'scripts/run-esr-smoke.sh', '.github/workflows/esr-smoke.yml']
+    branches: [main, 'test/release-0.1.2-coolify-acceptance']
+    paths: ['extension/**', 'driver/**', 'scripts/esr-smoke.js', 'scripts/run-esr-smoke.sh', 'firefox/Dockerfile.esr', 'firefox/select-esr-profile.py', 'firefox/install-shutdown-hook.py', 'firefox/orderly-shutdown.py', 'scripts/planned-stop-esr.sh', 'docker-compose.esr.yml', 'docker-compose.yml', '.github/workflows/esr-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,3 +20,9 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/run-esr-smoke.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kasm-esr-synthetic-fixture-images
+          path: ${{ runner.temp }}/kasm-esr-fixture-images/*.jpg
+          if-no-files-found: error
+          retention-days: 7

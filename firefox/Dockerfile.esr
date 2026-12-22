@@ -1,4 +1,5 @@
-# Isolated private ESR image; the production signed Dockerfile is unchanged.
+# Managed private ESR image: build unsigned directly from reviewed source.
+# The separate Firefox Release Dockerfile retains its signature gate.
 FROM node:24.22.3-bookworm-slim AS package
 WORKDIR /src
 COPY package.json package-lock.json ./
@@ -12,7 +13,7 @@ COPY scripts/verify-xpi.py .
 COPY extension/ extension/
 COPY firefox/policies.json policies.json
 COPY --from=package /src/artifacts/kasm-agent-unsigned.xpi companion.xpi
-RUN python3 verify-xpi.py companion.xpi
+RUN python3 verify-xpi.py companion.xpi --source extension
 # Derive from the existing policy, not a second copy of the common settings.
 RUN python3 -c 'import json; p=json.load(open("policies.json")); p["policies"]["Preferences"]["xpinstall.signatures.required"]={"Value":False,"Status":"locked"}; p["policies"]["ExtensionSettings"]["*"]={"installation_mode":"blocked"}; open("policies-esr.json","w").write(json.dumps(p,indent=2)+"\n")'
 
@@ -26,17 +27,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/kasm-mozilla.asc] https://packages.mozilla.org/apt mozilla main' > /etc/apt/sources.list.d/kasm-mozilla.list \
     && printf '%s\n' 'Package: firefox-esr' 'Pin: origin packages.mozilla.org' 'Pin-Priority: 1001' > /etc/apt/preferences.d/kasm-firefox-esr \
     && apt-get update && apt-get install -y --no-install-recommends firefox-esr \
-    && firefox-esr --version | grep -i esr \
+    && firefox-esr --version | grep -E "153\.[0-9.]+esr" \
     && rm -rf /var/lib/apt/lists/*
 # Keep Kasm's startup loop and VNC, selecting the ESR executable explicitly.
 RUN grep -qx 'START_COMMAND="firefox"' /dockerstartup/custom_startup.sh \
     && grep -qx 'PGREP="firefox"' /dockerstartup/custom_startup.sh \
+    && grep -Fqx 'ARGS=${APP_ARGS:-$DEFAULT_ARGS}' /dockerstartup/custom_startup.sh \
     && sed -i 's/^START_COMMAND="firefox"$/START_COMMAND="firefox-esr"/;s/^PGREP="firefox"$/PGREP="firefox-esr"/' /dockerstartup/custom_startup.sh \
+    && sed -i 's|^ARGS=.*$|ARGS="$(python3 /opt/kasm-driver/select-esr-profile.py)" \|\| exit 1|' /dockerstartup/custom_startup.sh \
+    && grep -Fqx 'ARGS="$(python3 /opt/kasm-driver/select-esr-profile.py)" || exit 1' /dockerstartup/custom_startup.sh \
     && install -d -m 0755 /etc/firefox/policies /usr/lib/mozilla/managed-storage /opt/kasm-driver \
     && install -d -o 1000 -g 1000 -m 0700 /esr-profile
+COPY firefox/select-esr-profile.py /opt/kasm-driver/select-esr-profile.py
 COPY --from=verify /verify/policies-esr.json /etc/firefox/policies/policies.json
 COPY --from=verify /verify/companion.xpi /opt/kasm-driver/companion.xpi
 RUN chmod 0644 /etc/firefox/policies/policies.json /opt/kasm-driver/companion.xpi
+# Explicit local planned shutdown; no automatic stop hook or remote endpoint.
+COPY firefox/install-shutdown-hook.py firefox/orderly-shutdown.py /opt/kasm-driver/
+RUN python3 /opt/kasm-driver/install-shutdown-hook.py && command -v wmctrl && command -v xprop
 USER 1000
-# Explicit fresh profile; never point ESR at the existing release profile.
-ENV APP_ARGS="-profile /esr-profile"
+# Native explicit existing profile selection is mandatory in production.
+# Only isolated test Compose explicitly selects /esr-profile via APP_ARGS.

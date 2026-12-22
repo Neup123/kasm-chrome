@@ -1,6 +1,61 @@
 # Deployment and live acceptance
 
-## Status and release gates
+## Private ESR deployment path
+
+Production ESR uses `/docker-compose.esr.yml` and `firefox/Dockerfile.esr`,
+with an unsigned source-built and source-verified local extension. It retains standard production topology, changes the Firefox recipe and
+requires KASM_FIREFOX_PROFILE, the exact existing profile directory relative
+to the mounted /home/kasm-user. The
+isolated test application retains `/docker-compose.esr-test.yml` and its
+explicit test profile. AMO signing and stock Release signature acceptance are not
+gates for that path. Preserve the existing production home profile, service
+identities, network, secrets and derived policy; verify profile compatibility,
+backup and actual mount identity before upgrading. Stop the old application
+before starting its replacement, never share the live volume/port/routes.
+Verify actual profile selection before using it. Downgrade protection is on by default.
+For an explicitly approved downgrade on a verified restorable copy, set
+KASM_ALLOW_DOWNGRADE=1 to pass the native --allow-downgrade flag for that
+exact existing path. It can cause irreversible profile-format data loss;
+a successful fixture test does not prove live profile compatibility.
+Read the running Release browser's about:support Profile Directory before
+cutover. Supply its path relative to /home/kasm-user in KASM_FIREFOX_PROFILE.
+Kasm's normal seeded directory is .config/mozilla/firefox/kasm (147+) or
+.mozilla/firefox/kasm (older); confirm the actual value in about:support.
+Do not guess a leaf name from profiles.ini, use the new default ESR path,
+or modify registry/compatibility files. The startup guard refuses absent,
+invalid, incomplete or symlinked paths before launching ESR. See [ESR deployment](ESR-EXPERIMENT.md). The instructions
+below for standard Firefox Release retain their original signature gate.
+
+### ESR in-place source selection and cutover
+
+Coolify stores the selected branch, `git_commit_sha` and Compose location
+independently. Changing only the branch and Compose path does not clear an
+old explicit SHA. Update all three in one configuration operation, without
+instant deployment, using the existing production application, not a clone.
+Pin the full reviewed candidate commit (not main or an old ESR revision).
+Read the three values back before deploying. Run the existing checker from a
+local checkout of the reviewed branch:
+
+```bash
+python3 scripts/check-compose.py --esr-source '<read-back branch>' '<read-back full commit SHA>' '/docker-compose.esr.yml'
+```
+
+The check compares the actual local Git branch and HEAD, rejects stale pins,
+and validates source parity. It does not retrieve Coolify settings or verify
+the remote mount. Use the same production KASM_PROFILE_VOLUME value and
+verify it matches the actual existing home mount. Do not copy the isolated
+application's environment or profile. A separate application may point to a
+different volume; an old ESR commit may use /esr-profile regardless of that
+variable. Verify the actual previously selected Firefox profile and ESR
+compatibility on a restorable copy before cutover. Keep downgrade protection
+on unless the exact migration is approved and a recoverable backup exists.
+Never let a new default profile pass as a migration. Preserve the existing
+routes, external network and secret references. Use a unique reviewed image
+tag, confirm rollback images and backup, then deploy without cache and
+verify the import log's exact SHA before evaluating runtime readiness. On a
+failed checkout, stop; no browser/profile diagnosis is implied.
+
+## Status and release gates (standard Firefox Release)
 
 This guide is an executable handoff for the deployment agent. It is not a
 claim that an image has been built or that the production acceptance checks
@@ -76,6 +131,8 @@ command that prints resolved secrets into a recorded console.
 | `AMO_JWT_SECRET` | Signing-only secret | AMO Signing API secret; never needed at runtime. |
 | `DRIVER_IMAGE_TAG` | Nonsecret | Unique immutable release tag, preferably the reviewed commit SHA. Never reuse a previous release's tag. |
 | `KASM_PROFILE_VOLUME` | Nonsecret | Exact existing Docker volume mounted at `/home/kasm-user`; inspect it, never guess it. |
+| `KASM_DRIVER_LEDGER_VOLUME` | Nonsecret | Stable separate Compose-managed named volume for the driver ledger. Must not be the browser profile volume. |
+| `KASM_DRIVER_LEDGER_BOOTSTRAP` | Nonsecret | `1` only for first deployment of a confirmed new volume; set to `0` afterward (default). Existing valid ledgers reopen with either value. |
 | `KASM_DOCKER_NETWORK` | Nonsecret | Exact existing network shared by the browser and the Traefik proxy; inspect it first. |
 | `DRIVER_PUBLIC_HOST` | Nonsecret | Existing browser hostname only, with no scheme, path or port. |
 | `TRAEFIK_HTTPS_ENTRYPOINT` | Nonsecret | Copy the current HTTPS entrypoint name. |
@@ -312,3 +369,165 @@ These primary sources establish supported mechanisms; they do not prove the
 installed server versions, the current image digest, an AMO approval, the live
 router state or any acceptance result. The live preflight and deployed
 acceptance checks resolve those uncertainties.
+
+## AMO authentication-only diagnostic
+
+The protected `amo-signing` environment remains the only signing context.
+GitHub environment secrets take precedence over repository and organization
+secrets with the same name. Check **Settings > Environments > amo-signing**
+for the two names AMO_JWT_ISSUER and AMO_JWT_SECRET and their update times;
+update the matched pair in that environment if stale. Never disclose values.
+A fresh repository-level pair does not replace existing environment secrets.
+
+Dispatch `sign.yml` on the candidate branch with boolean input
+`auth_only=true` to perform a read-only authenticated GET of the AMO upload
+resource using the same web-ext 10.8.0 JWT signer and protected secrets.
+No upload, signing, artifact publication or deployment runs in this mode.
+Use a new dispatch, not a rerun of an older commit. Normal signing retains
+`auth_only=false` (default). The wrapper trims outer paste whitespace,
+rejects malformed raw credential formats and preserves all internal bytes.
+Both entrypoints emit one AMO_CREDENTIAL_SHAPE line before validation, with
+fixed issuer prefix class (AMO_USER, JWT_LIKE, OTHER, EMPTY), secret class
+(HEX, OTHER, EMPTY), raw and trimmed character lengths, whitespace flags and
+format-valid flags. It is not a credential identifier or validity proof.
+No literal prefix, value, substring, hash or fingerprint is printed.
+UNKNOWN_ISSUER means AMO could not find an active key for the submitted issuer;
+its lookup precedes signature verification. Correct shape does not establish
+that the issuer is active, current or issued by the production AMO site.
+
+Only fixed diagnostics are emitted: UNKNOWN_ISSUER / INVALID_API_KEY suggest
+an inactive or wrong issuer; SIGNATURE_DECODE_FAILED can mean a mismatch or
+invalid signature; DEVELOPER_AGREEMENT_REQUIRED and ACCOUNT_DISABLED require
+account action; CLOCK_SKEW / TOKEN_LIFETIME / SIGNATURE_EXPIRED require token
+or runner-clock investigation. UNCLASSIFIED means the body did not match a
+known message, not that credentials were validated. HTTP 200 on the GET
+establishes authentication and read permission, not upload authorization or
+signing success. No raw response body, JWT, credential or fingerprint is
+printed. The auth check does not create or inspect extension versions.
+
+Sources: [AMO JWT authentication](https://github.com/mozilla/addons-server/blob/master/src/olympia/api/authentication.py),
+[JWT decoding](https://github.com/mozilla/addons-server/blob/master/src/olympia/api/jwt_auth.py),
+[credential generation](https://github.com/mozilla/addons-server/blob/master/src/olympia/api/models.py),
+[GitHub secrets precedence](https://docs.github.com/en/actions/security-for-github-actions/security-guides/about-secrets#naming-your-secrets).
+
+## Container data compatibility before Firefox startup
+
+Firefox 160.0.1 writes containers.json version 8; ESR 153.9.0 accepts version 6 and resets identities/deletes container data on unknown versions. Both exact source tags use cookie schema 17. See Mozilla ContextualIdentityService.sys.mjs and CookiePersistentStorage.cpp at FIREFOX_160_0_1_RELEASE and FIREFOX_153_9_0esr_RELEASE. The ESR image is limited to the reviewed 153 series. The explicit-profile selector validates the browser generation, SQLite schema metadata (no cookie rows), identity IDs and counter, private identities, and known fields. Schema 6 is read-only. With existing downgrade opt-in, schema 7/8 is translated to 6, restoring the known default label IDs, retaining all numerical IDs, names, icons and colors, and saving the original metadata in a private local file before atomic replacement. Nonempty site associations, policy containers, unknown versions/fields, missing identities or incompatible cookie schemas stop startup; do not bypass the guard. This deliberately does not pretend to support arbitrary future Firefox versions. No cookie export, storage remap, or session recreation. Take a consistent offline full profile backup before any version downgrade. CI uses synthetic version-8 metadata on ESR-origin session data and tests same original IDs and cookie/localStorage across conversion and restart with downgrade opt-in removed. It does not prove a real ChatGPT login or all newer storage formats; server-side session expiry is outside this guard. Already-deleted sessions cannot be restored by this code.
+
+## Explicit planned ESR shutdown
+
+Recent Firefox storage writes can be lost when a container is stopped abruptly. For a planned stop, quiesce all API clients and browser users, then run `bash scripts/planned-stop-esr.sh FULL_FIREFOX_CONTAINER_ID` on the authorized Docker host (obtain the full ID from the intended Compose project's Firefox service, and verify it before running). It checks the exact running container, invokes the installed local hook as UID 1000, and stops only that same container after verifying normal window close, exit code zero and absence of the selected Firefox parent. A hold in a private per-launch receipt directory prevents the Kasm foreground loop from immediately relaunching the browser. The foreground loop writes the exit receipt and the hook writes the hold: running → hold reserved → normal close requested → verified exit; any refusal or timeout after reservation leaves the hold and requires operator reconciliation. The host command never stops on a failed or missing receipt or changed container boot. Do not retry blindly, remove a hold while Firefox is exiting, close consent dialogs, or force a kill. Do not run with concurrent deploy/restart/launch operations. No automatic Coolify or Compose pre_stop wiring, privileged browser remote debugging, or public shutdown endpoint is added. Normal direct stops or crashes are not covered. The disposable acceptance fixture checks the same explicit production-shaped profile, refusal of a duplicate hold, a newly written marker, verified normal exit, and independent bare-URL readback after recreation in the original container IDs. Real ChatGPT login expiry and power loss are excluded. This adapts the already tested hooks from PR #74/#75 and explicit orchestrator from #76 rather than adding a second shutdown mechanism.
+
+## Durable command acceptance
+
+The driver reserves each accepted request ID in a private SQLite database before
+sending any browser command. The only persisted fields are a SHA-256 ID digest,
+acceptance timestamp and internal row number. Reservation is append-only:
+absent → accepted, with a unique constraint, synchronous EXTRA rollback journal
+and transactional commit. Accepted means the ID cannot be dispatched again,
+not that the browser action succeeded. Missing, invalid, or uncertain storage
+fails closed; no memory fallback or automatic repair. First-start initialization
+is allowed only in an empty dedicated mounted volume with explicit opt-in.
+The lifetime cap is 1,000,000 IDs (including reads); no automatic expiry or
+pruning. Full ledger returns 429 BUSY. Never delete or recreate a ledger to clear
+capacity or recover a failure. A new ID for the same action is not deduplicated.
+No guarantee for previously accepted IDs from the old in-memory driver,
+stale-restored/deleted ledger, storage loss, multiple hosts or actual external
+outcomes. On 409 DUPLICATE_ID or an ambiguous timeout/disconnect, inspect actual
+state rather than replaying under another ID. On 503 LEDGER_UNAVAILABLE stop
+new work and investigate the existing volume; a restart alone is not repair.
+
+### First-start ledger bootstrap
+
+Quiesce clients at cutover and reconcile every ambiguous command from the old
+driver before allowing new work. In Coolify set `KASM_DRIVER_LEDGER_VOLUME`
+to a new, unused stable name distinct from the existing browser profile.
+For this first deployment only set `KASM_DRIVER_LEDGER_BOOTSTRAP=1`.
+Compose creates the named volume, and the normal non-root driver startup
+requires the actual mount, reserves a private durable initialization marker,
+and exclusively initializes SQLite in an otherwise empty directory. No Docker
+host shell, separate initialization job, privilege change or credentials are
+needed. Unknown files, symlinks, empty/corrupt database, incompatible schema
+or a marker without a database are refused; startup never repairs or resets.
+An existing valid ledger is opened in place regardless of the opt-in.
+
+Verify the expected volume identity and authenticated `/status` with
+`ledger.state=available`, expected initial usage, and bridge ready. Set
+`KASM_DRIVER_LEDGER_BOOTSTRAP=0` for subsequent deployments and verify the
+configuration. The default is off. Preserve the same volume across all driver
+replacements; do not use Compose down --volumes, volume pruning, resource
+deletion with volumes, or a new volume name to clear errors. Unlike the
+external browser profile, this named volume is Compose-managed, so destructive
+volume removal is not prevented by Compose. The opt-in must not remain enabled
+after initial acceptance: complete volume loss is otherwise indistinguishable
+from a new empty volume. A partial loss with a surviving marker always refuses.
+
+Back up the ledger consistently; restoring an old snapshot can reallow
+already accepted IDs and requires explicit operator reconciliation. If rolling
+back to the old volatile driver, keep clients quiesced until all outstanding
+actions are reconciled and durable protection is restored. Never replay a
+previously accepted ID through an older driver. Disposable ESR and Release
+acceptance recipes use their own project-scoped volumes and bootstrap on
+first normal start. Native smoke uses a fresh volume, rejects five unsafe
+startup configurations and recreates the driver with the same volume and
+bootstrap disabled, verifying replay denial and fixture persistence.
+These checks do not prove power-loss durability, arbitrary storage identity,
+or real ChatGPT action outcomes.
+
+## Driver readiness diagnostics and client correlation
+
+Authenticated GET `/status` exposes `result.ledger` with `state`, `used` and
+`capacity`. `available` and `full` are derived from the same SQLite sequence
+and cap used by reservation; `unavailable` is latched on a failed storage
+read/write and reports `used: null`. The latch has one writer and is terminal
+for that process. `/healthz` returns 503 for full or unavailable storage; no
+browser state, IDs, digests, paths or secret material are exposed there. Status
+reads and rejected duplicates do not reserve IDs. HTTP 200 from `/status`
+means diagnostics were returned, not that commands are safe to dispatch.
+Keep the existing volume and investigate unavailable storage; full capacity
+requires an explicit retention/upgrade decision, not ledger deletion. The
+CLI generates and prints an ID before sending when omitted, preserves supplied
+IDs, verifies successful command-response correlation, and warns that a
+transport failure, HTTP 422 browser error (possibly partial execution), or
+invalid response may have an unknown outcome. It never
+retries or forwards a key to a redirect. Status reports diagnostics with a
+successful query exit code independently of command readiness.
+
+## Read-only browser acceptance checker
+
+Use the existing protected CLI environment (HTTPS API URL and key file).
+Keep all other clients quiesced. Generate and retain one canonical UUID
+locally, and use the exact reviewed extension version and observed baseline
+ledger usage. For example, on a fresh ledger:
+
+```bash
+python3 scripts/client.py acceptance-before --probe-id "$PROBE_ID" --expected-version 0.1.4 --expected-used 0
+# Independently verify the same volume, disable bootstrap and recreate the driver.
+python3 scripts/client.py acceptance-after --probe-id "$PROBE_ID" --expected-version 0.1.4 --expected-used 1
+```
+
+The before phase requires ready bridge, zero pending commands, available ledger,
+successful correlated containers.list and exactly one new entry. The after phase
+requires the retained ID to return HTTP 409 DUPLICATE_ID without increasing
+usage, then verifies a new read ID and exactly one new entry. The caller supplies
+the baseline; a mismatch aborts. There are no automatic retries, no browser
+mutations, no raw container identities or response bodies in checker output.
+The checker consumes one ledger entry per successful phase. Retain the probe
+ID and summary privately. On failure keep clients quiesced and reconcile;
+do not generate replacement IDs blindly. This check does not itself restart
+containers, verify actual mounts, prove browser session continuity or prove
+real ChatGPT effects. Independent runtime inspection remains required.
+
+The CLI prints the supplied or generated request ID before dispatch, escaping control characters. Every non-success command reply is conservatively treated as potentially ambiguous, even if a particular driver rejection was pre-dispatch: intermediaries may return unexpected errors. A failure envelope with HTTP 2xx is invalid. No automatic retry is performed. Status queries preserve their diagnostic exit semantics and JSON output; stderr distinguishes full, unavailable, and missing ledger diagnostics. Stop new commands on these warnings, preserve existing history, and investigate before resuming. No driver protocol or persisted state transition changes.
+
+Acceptance refuses insufficient ledger headroom before any command dispatch: the before phase requires three remaining entries (two probes and at least one entry left afterward); after requires two. This deliberately prevents the checker from filling the ledger or accepting a cutover with no remaining capacity. Locally authored refusal reasons are printed on stderr, while raw transport and remote response details remain suppressed. These checks do not change the driver ledger or its state transitions.
+
+Native ESR CI runs the unchanged Python acceptance CLI before and after the existing dual-container recreation, through a disposable loopback TLS adapter with a one-day synthetic certificate trusted by the CLI. The adapter only permits status and containers.list, forwards actual HTTP codes and authenticated bodies to the real isolated driver, publishes no ports, and is never installed in production. The before receipt supplies the exact retained UUID and counter to the after check before any other commands. This proves native driver/Firefox interoperability and client HTTPS handling, not the production ingress certificate, reverse proxy, real account sessions or production volume identity.
+
+The native Python acceptance fixture also checks the actual CLI's rejection of an untrusted disposable TLS certificate, an incorrect synthetic API key, and a deliberately incorrect baseline. Each negative control must fail, and authenticated status must show unchanged ledger usage. These checks exercise the existing client and driver, not production ingress or trust configuration.
+
+Both status and acceptance use the same ledger diagnostics validator. Unknown states, inconsistent counters, nonpositive capacity, booleans masquerading as counts, and unavailable states without explicit null usage are invalid. Status keeps its query exit semantics and original JSON, but warns operators to stop dispatch; acceptance refuses invalid diagnostics before dispatch. Full includes usage at or above capacity, matching the driver's existing derived state. No persisted state changes.
+
+For a machine-readable, non-consuming dispatch gate, run `python3 scripts/client.py readiness --minimum-remaining 100` with the existing protected HTTPS configuration. Choose a headroom threshold appropriate to the workload (default one). Exit zero requires a ready bridge, zero pending commands, valid available ledger and at least the requested remaining entries; otherwise exit nonzero. JSON remains the original status response. This is a point-in-time check, not a reservation or guarantee of command success, and it cannot resolve an ambiguous prior action: inspect actual state before resuming. Ordinary `status` retains diagnostic exit semantics. No driver protocol or persisted state changes.
+
+The isolated native HTTPS acceptance fixture exercises the actual CLI readiness gate before and after dual recreation: exact remaining capacity succeeds, a threshold one above remaining capacity fails, and authenticated status confirms neither consumes ledger entries. The status JSON must match across both requests while clients are quiesced. This does not reserve capacity or test production ingress.

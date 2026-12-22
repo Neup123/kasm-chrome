@@ -27,12 +27,15 @@ replies or the command fails/times out.
 
 | Method | Path | Result |
 | --- | --- | --- |
-| `GET` | `/agent-driver/v1/status` | Bridge state/version and pending command count |
+| `GET` | `/agent-driver/v1/status` | Bridge state/version, pending count and aggregate ledger availability/capacity |
 | `POST` | `/agent-driver/v1/commands` | Direct command object; optional `id` and `timeoutMs` |
 | `GET` | `/agent-driver/v1/openapi.json` | Authenticated OpenAPI definition |
 
-`/healthz` is an internal container liveness endpoint; it intentionally does
-not report browser state. It is not mapped by the public API router.
+`/healthz` is an internal driver-storage health endpoint. It returns 503 when
+ledger capacity is exhausted or storage is unavailable; browser connectivity
+is independent. It is not mapped by the public API router. Authenticated
+`/status` stays HTTP 200 for successful diagnostic reads even if commands are
+blocked; inspect `result.bridge.state` and `result.ledger.state` separately.
 
 The POST body uses the shared `extension/protocol.js` contract. If `id` is
 omitted the service generates a UUID. `timeoutMs` defaults to 15000 and accepts
@@ -91,10 +94,12 @@ it to exactly one of `succeeded`, `failed`, `timed_out`, clears its timer,
 removes it from pending work, logs metadata, and completes the HTTP response.
 `TERMINAL_COMMANDS` is the single definition of final command states.
 
-Accepted request IDs are retained for 15 minutes, up to 10000 entries. Capacity
-exhaustion rejects new work instead of evicting replay protection. The memory
-is reset on service restart. Use fresh IDs for genuinely new actions and never
-automatically retry a mutation after a lost connection or timeout. Such a
+Accepted request IDs are durably reserved before dispatch, up to 1,000,000
+lifetime entries in the private SQLite ledger. Capacity exhaustion rejects
+new work instead of evicting replay protection. With the same ledger, restarts
+cannot accept those IDs again. A receipt is not a successful outcome. Use
+fresh IDs only for genuinely new actions and never automatically retry a
+mutation after a lost connection or timeout. Such a
 command **may already have run**. Late responses are discarded; reconnection
 never replays pending or completed commands. Deadlines prevent new execution
 after expiration but cannot undo a DOM action that already started.
@@ -185,3 +190,97 @@ Effort drag and approval use the same hit-test primitives; the approval
 options trigger is hit near its right edge and the verified conversation
 menu item is hit-tested before activation. These are synthetic events
 (`isTrusted=false`); isolated real application verification remains required.
+
+### Chat/Work mode and native viewport screenshots
+
+The shared protocol supports tabs.getMode and tabs.setMode (mode Chat or Work).
+Both are ChatGPT-only and use the existing document binding; setMode changes
+one verified option and requires UI readback. The command does not change
+effort or send a prompt. Native tabs.screenshot returns mimeType, JPEG dataUrl,
+CSS viewport and scale under the same authenticated API for an exact loaded
+named tab, including inactive tabs, without a local gesture or activation.
+Firefox requires the broader install-time all_urls permission. The runtime
+origin/container/document guards and size bounds remain in force; the driver
+enforces existing message-size and replay bounds. Screenshot bytes are not
+audit-logged or persisted. See the [operator guide](../docs/OPERATIONS.md#mode-and-screenshots)
+for permission rationale and failure handling. Signed/live acceptance is
+not established by mocked API/DOM tests.
+
+Production startup requires a dedicated mounted ledger. A new empty volume is
+initialized only with `KASM_DRIVER_LEDGER_BOOTSTRAP=1`; existing valid history
+reopens with either flag. Set the flag to `0` after initial acceptance. Missing,
+foreign, interrupted or corrupt storage refuses startup; see the deployment guide.
+
+### General input controls
+
+- `tabs.focus` with `selector`: requires one visible, enabled, non-credential element and verifies document focus without scrolling.
+- `tabs.hover` with `selector`: requires an unobstructed center inside the viewport; scroll first if needed. Emits synthetic pointer/mouse events, not native cursor movement or CSS :hover.
+- `tabs.key` accepts an optional `selector` to require existing focus on that exact element. Space and Insert are supported in addition to the existing keys.
+- `tabs.keySequence` accepts `keys` (1–16 supported chords) and an optional `selector`. Each chord dispatches down/up events; the sequence stops before the next chord if focus changes. Inspect the document after partial failure; do not blindly replay a sequence.
+
+All commands retain named-container, origin and document/deadline guards. Synthetic keyboard events do not guarantee native editing or application acceptance.
+
+### Rectangular screenshot commands
+
+- `tabs.screenshotFullPage`: captures the document's root scrollable extent without scrolling or activating the tab. Nested scroll containers are not expanded; lazy content is not loaded by the command.
+- `tabs.screenshotElement` with `selector`: captures the uniquely matched rendered element's bounding rectangle in document coordinates, including offscreen regions. This is a rectangular page capture, not an isolated rendering: overlapping elements may appear.
+- Both accept the existing `scale` values and return the JPEG result plus the captured CSS-pixel `rect`. Geometry is measured before and after capture. Existing origin, container, sensitive-page, navigation, deadline and response-size guards apply. Excessive dimensions or area fail closed; try a smaller scale where appropriate.
+
+Uses Firefox's native [ImageDetails.rect](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails) API; no stitching, new permission or arbitrary caller-supplied rectangle. Unit tests cover geometry, routing and refusal paths; actual offscreen rendering requires browser verification.
+
+### Page metadata and frame inventory
+
+- `tabs.pageMetadata`: top-level page title, URL (without query or fragment), document readiness, language, content type, charset, viewport/document dimensions, scroll position, device pixel ratio and frame count.
+- `tabs.listFrames`: up to 100 top-level embedding elements, in DOM order, including ID, name, title, source reference, sandbox/inline flags, bounding rectangle and visibility. Source URLs omit credentials, query and fragment; inline and unsupported source schemes return null. The response includes total and truncation.
+- Frame inventory describes the embedding elements, not the live frame navigation tree. It never reads frame contents or executes commands in child frames. All existing tab and document guards remain in effect.
+
+
+### Composing general DOM operations
+
+Use the authenticated `POST /commands` API with the exact named Firefox
+`container` and explicit `tabId`. Inspect the current document before acting;
+selectors below are illustrative fixture selectors, not a supported site API.
+
+- **Rename:** locate the exact item and its menu using `tabs.query` or
+  `tabs.queryAll`, open it with `tabs.click`, select Rename, enter the new
+  title with `tabs.type`, commit through the visible Save control, and verify
+  the resulting title with `tabs.readText`.
+- **Pin/unpin and archive/unarchive:** inspect the item's current state and
+  available action, open its scoped menu, click the explicit intended action,
+  and read back the resulting state. Do not blindly toggle or assume that a
+  previous menu or selector is still valid.
+- Use `tabs.waitFor` for asynchronous DOM changes. Reinspect after navigation
+  or ambiguous outcomes. Mutating commands require fresh unique request IDs;
+  do not retry an uncertain mutation under a new ID without verification.
+
+### Extract decoded image pixels
+
+Example command body:
+
+```json
+{
+  "cmd": "tabs.extractImage",
+  "container": "ESR test A",
+  "tabId": 11,
+  "selector": "#fixture-image"
+}
+```
+
+The result contains `mimeType: "image/png"`, `encoding: "base64"`,
+`base64`, `bytes`, `width` and `height`. Decode the base64 on the
+authorized client, verify the byte length, and save it as a PNG if required.
+The extension does not write a local file or fetch an arbitrary URL. The
+result is a canvas re-encoding of decoded pixels, not the original file or
+its metadata.
+
+Exactly one connected, fully decoded IMG element must match the selector.
+Limits are 4,000,000 decoded pixels and 300,000 PNG bytes. Missing, ambiguous,
+invalid, unloaded, oversized or canvas-unreadable images fail with structured
+errors; cross-origin canvas restrictions are not bypassed. All operations
+retain the named-container, allowed-origin, document-token and deadline
+checks. Do not export images without authorization or log image payloads.
+
+The synthetic DOM tests cover rename, pin/unpin, archive/unarchive and
+neighbor isolation, as well as image extraction dispatch and its error
+paths. They do not establish compatibility with a particular live site's
+menus or prove real-browser extraction of every image format.

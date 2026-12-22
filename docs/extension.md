@@ -6,10 +6,12 @@
 page. It uses one Firefox instance and named contextual identities. It does not
 create profiles, invoke a debugging protocol, or automate login.
 
-The only host permissions are `https://chatgpt.com/*` and `http://driver/*`.
-Firefox host match patterns do not constrain ports, so runtime checks restrict
-the second origin to `http://driver:8080`. Container names are exact and
-case-sensitive. A duplicate name is an error, never an arbitrary choice.
+Firefox requires `<all_urls>` for explicit-tab native unattended capture.
+This install-time privilege is broader than command scope: all tab operations
+remain restricted by the runtime allowlist to `https://chatgpt.com` and
+`http://driver:8080`. Container names are exact and case-sensitive. A duplicate
+name is an error, never an arbitrary choice. The content entrypoint also
+checks the origin before registering a listener.
 
 The extension adapts FoxMCP's persistent WebSocket connection ownership,
 stale-socket guards, and packaged content-message dispatch. See
@@ -158,3 +160,88 @@ Effort drag and approval use the same hit-test primitives; the approval
 options trigger is hit near its right edge and the verified conversation
 menu item is hit-tested before activation. These are synthetic events
 (`isTrusted=false`); isolated real application verification remains required.
+
+## Fresh-composer effort identification (unsigned 0.1.4 candidate)
+
+When the visible editor has an explicit form or composer test-ID wrapper but the effort control is not inside that wrapper, the driver can check the same bounded local ancestry already used for accessible composers. Beyond the explicit wrapper, only a uniquely identified button with an explicit effort aria-label is accepted. A bare level label, another editor, ambiguous controls, a different form/dialog, or a conversation landmark cannot be used to guess the trigger. The existing current-level verification, hit-tested drag and resulting composer-label verification remain unchanged; an unknown current level is not guessed. See [fresh-composer evidence](FRESH-COMPOSER-EFFORT-EVIDENCE.md). No authenticated ChatGPT acceptance is established by these fixtures.
+
+## Three- and five-tick effort identification (independent unsigned candidate)
+
+The supported API levels remain Low, Medium and High. The complete visible label row must establish three or five distinct horizontal leaf labels, with the three supported labels contiguous and ordered. Additional labels are geometry only; never select them or infer their meaning. A partial track spanning only the supported subset is not sufficient. Current and final labels must exactly identify a supported level, not contain a matching word (Extra High is not High). Unknown, ambiguous, interleaved or unverified layouts fail closed. See [five-tick evidence](FIVE-TICK-EFFORT-EVIDENCE.md). No live UI layout or signed candidate acceptance is established.
+
+## Combined unsigned candidate
+
+The two identification corrections are evaluated together in [combined effort evidence](COMBINED-EFFORT-EVIDENCE.md). The common API remains unchanged. Prior individual evidence applies to its exact source, not automatically to the combined tree. No signing or live acceptance is authorized.
+
+## Generic Thinking effort label (combined unsigned candidate)
+
+When the uniquely identified composer control displays only Thinking effort or Effort, no default is assumed. The fallback requires exactly one explicit aria-controls ID, a unique associated open effort popup, and one visible named slider with an exact supported aria-valuetext (Low, Medium or High). A supported value is required before any drag; the verified track must belong to that slider. An unsupported or conflicting trigger label never uses this fallback. The same level returns an unchanged verified result. After a drag, only an exact composer label or the same still-associated slider's exact value confirms success. A closed popup and unchanged generic label are not proof; do not retry an uncertain mutation automatically. Missing, unsupported or ambiguous evidence fails closed. This is a synthetic fixture contract, not verified live markup. See [generic effort evidence](GENERIC-EFFORT-EVIDENCE.md). No signing, runtime verification or deployment is authorized.
+
+## Mode and native screenshot candidate (unsigned)
+
+Mode is an externally owned UI state, not a driver preference or a model choice.
+The only supported values are Chat and Work, defined by the shared protocol.
+The driver never chooses Pro, changes effort, submits a prompt or stops a run
+as a side effect of selecting mode.
+
+| Observed mode | Requested mode | Action / verification |
+|---|---|---|
+| Chat | Chat | No write; exact selected-state readback |
+| Work | Work | No write; exact selected-state readback |
+| Chat | Work | One verified hit-tested option click; require Work readback |
+| Work | Chat | One verified hit-tested option click; require Chat readback |
+| Unknown/ambiguous | Either | Reject; do not activate an option |
+
+`tabs.getMode` reads the explicit accessible group (tablist, radiogroup or
+pressed-button group) or a Mode: Chat/Work menu trigger. A menu must be linked
+by unique aria-controls and its two radio items must agree with the current
+trigger before switching. Exact labels and selected attributes are mandatory;
+unrelated navigation, dialogs and conversation content are excluded. Unknown
+markup, conflicting labels, extra options, changed document or unverifiable
+readback fails closed. These contracts are tested with synthetic DOM; actual
+ChatGPT UI and account eligibility remain live acceptance gates.
+
+### Unattended native screenshot
+
+`tabs.screenshot` uses Firefox's native `tabs.captureTab(tabId, options)`.
+Mozilla documents `<all_urls>` as mandatory for this API, whereas
+`captureVisibleTab` without it requires an explicit user gesture granting
+`activeTab` and only captures the active tab. The required host permission
+is thus the minimum supported native API permission for unattended, exact
+tab capture. It is intentionally the sole host pattern in the manifest;
+`activeTab` and the toolbar action are removed. A narrower origin-specific
+manifest cannot authorize this API. Enterprise installation must authorize
+the expanded permission; it is not silently acquired by a remote command.
+Install only in the dedicated managed browser. Firefox itself gives the
+extension broader host access, so application-level checks and code review
+are important; they are not a browser-enforced narrow host grant.
+
+There is no persistent screenshot state, grant, timer or recurring capture.
+An authenticated, validated screenshot command alone starts a single capture.
+One command-local invalidation flag transitions from valid to invalidated
+when the target starts loading, changes URL, is discarded, removed or
+detached; the flag cannot reset within that command. Listeners are removed
+in finally on all outcomes. The exact cookie store, allowed origin, tab ID,
+loaded/non-private status and bound document token are verified before and
+after native capture. Same-URL reloads or document replacement cannot
+authorize an old document. Firefox's onReplaced is a no-op; the document
+token and tab checks, not that event, guard replacement. Other-tab activation
+does not invalidate an explicit-tab capture and capture never activates a
+tab. Changed viewport geometry, rendered credential fields, embedded browsing
+contexts, expired commands or a lost connection discard the image.
+
+Native screenshot captures the specified tab's viewport (including a loaded
+inactive tab), not browser chrome, the desktop or a full-page image. Allowed
+scales are 0.25, 0.5, 0.75 and 1 (default 1), with JPEG quality 70, a
+16-megapixel CSS viewport/scale bound and the existing 512 KiB transport limit.
+Pixel data is returned only to the authenticated requesting controller; it
+is not persisted or logged. These checks are not a comprehensive content
+redactor: request only appropriate visible content. The viewport is in CSS
+pixels, not guaranteed to match JPEG pixels at every browser zoom.
+
+References: [captureTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureTab),
+[captureVisibleTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab),
+[activeTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/activeTab_permission),
+[ImageDetails](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails).
+Synthetic DOM and routing tests alone do not prove native Firefox capture,
+signed installation or live ChatGPT acceptance.
