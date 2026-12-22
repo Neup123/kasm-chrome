@@ -87,6 +87,7 @@
       const intermediate = await targetTab(request, identity);
       if (intermediate.url !== before.url) throw new AgentError("TARGET_CHANGED", "The tab URL changed during injection.");
       requireLive(request, isCurrent);
+      await browser.tabs.executeScript(before.id, { file: "/image-extraction.js", frameId: 0, runAt: "document_idle" });
       const injected = await browser.tabs.executeScript(before.id, { file: "/content.js", frameId: 0, runAt: "document_idle" });
       const binding = injected?.[0];
       if (!binding || typeof binding.documentToken !== "string" || binding.url !== before.url) {
@@ -272,6 +273,7 @@
         case "tabs.scrollIntoView":
         case "tabs.scroll":
         case "tabs.listLinks":
+        case "tabs.extractImage":
         case "tabs.listImages":
         case "tabs.pageMetadata":
         case "tabs.listFrames":
