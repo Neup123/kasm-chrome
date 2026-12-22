@@ -973,6 +973,14 @@
           case "tabs.waitFor": result = await waitForSelector(request,message); break;
           case "tabs.scrollIntoView": case "tabs.scroll": result = scrollTarget(request,message); break;
           case "tabs.listLinks": case "tabs.listImages": result = listResources(request); break;
+          case "tabs.extractImage": {
+            const helper = typeof module === "object" && module.exports
+              ? require("./image-extraction") : globalThis.KasmImageExtraction;
+            guard(message);
+            result = helper.extractImage(doc, request.selector);
+            guard(message);
+            break;
+          }
           case "tabs.pageMetadata": result = pageMetadata(); break;
           case "tabs.listFrames": result = listFrames(); break;
           case "tabs.mapInteractive": result = mapInteractive(); break;
