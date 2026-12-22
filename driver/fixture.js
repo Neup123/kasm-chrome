@@ -17,4 +17,35 @@
     document.getElementById('sent').textContent = `Sent placeholder: ${textarea || richText || ''}`;
     if (textarea === 'ESR planned shutdown fixture') { localStorage.setItem('kasm_shutdown_probe',String(Number(localStorage.getItem('kasm_shutdown_probe')||0)+1)); renderShutdown(); }
   });
+  const item = document.getElementById('fixture-item');
+  if (item) {
+    let pinned = false, archived = false;
+    const render = () => { item.querySelector('.state').textContent = (pinned ? 'Pinned' : 'Unpinned') + '; ' + (archived ? 'archived' : 'active'); };
+    item.querySelector('.menu').onclick = () => {
+      item.querySelector('.actions')?.remove();
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      for (const [name, label, action] of [
+        ['rename', 'Rename', () => {
+          const editor = document.createElement('input');
+          editor.className = 'editor';
+          editor.value = item.querySelector('.title').textContent;
+          const save = document.createElement('button');
+          save.className = 'save';
+          save.textContent = 'Save';
+          save.onclick = () => { item.querySelector('.title').textContent = editor.value; editor.remove(); save.remove(); };
+          item.append(editor, save);
+        }],
+        ['pin', pinned ? 'Unpin' : 'Pin', () => { pinned = !pinned; render(); }],
+        ['archive', archived ? 'Unarchive' : 'Archive', () => { archived = !archived; render(); }]
+      ]) {
+        const button = document.createElement('button');
+        button.className = name;
+        button.textContent = label;
+        button.onclick = () => { actions.remove(); action(); };
+        actions.append(button);
+      }
+      item.append(actions);
+    };
+  }
 })();
