@@ -97,20 +97,26 @@ def main():
         if parents() != original or Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19] != boot:
             raise RuntimeError('Firefox process changed while waiting for windows; refusing')
         windows = []
+        owned_count = 0
+        type_count = 0
         for line in run(['wmctrl', '-lp']).splitlines():
             fields = line.split(None, 4)
             if len(fields) < 4 or fields[2] != str(pid):
                 continue
+            owned_count += 1
             wid = fields[0]
             if not re.fullmatch(r'0x[0-9a-fA-F]+', wid):
                 raise RuntimeError('Invalid window identifier')
             props = run(['xprop', '-id', wid, '_NET_WM_WINDOW_TYPE', 'WM_CLASS'])
-            if '_NET_WM_WINDOW_TYPE_NORMAL' in props and re.search(r'WM_CLASS.*"(?:firefox|Firefox|firefox-esr)"', props):
+            normal = '_NET_WM_WINDOW_TYPE_NORMAL' in props
+            type_count += int(normal)
+            # Firefox ESR can expose the case-sensitive class Firefox-esr.
+            if normal and re.search(r'WM_CLASS.*"(?:firefox|firefox-esr)"', props, re.IGNORECASE):
                 windows.append(wid)
         if windows:
             break
         if time.monotonic() >= deadline:
-            raise RuntimeError('No verified normal Firefox windows; no close sent')
+            raise RuntimeError('No verified normal Firefox windows; no close sent (owned=%d normal=%d)' % (owned_count, type_count))
         time.sleep(.1)
     hold = directory/'hold'
     if (directory/'exit').exists():
