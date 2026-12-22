@@ -233,3 +233,54 @@ Uses Firefox's native [ImageDetails.rect](https://developer.mozilla.org/en-US/do
 - `tabs.pageMetadata`: top-level page title, URL (without query or fragment), document readiness, language, content type, charset, viewport/document dimensions, scroll position, device pixel ratio and frame count.
 - `tabs.listFrames`: up to 100 top-level embedding elements, in DOM order, including ID, name, title, source reference, sandbox/inline flags, bounding rectangle and visibility. Source URLs omit credentials, query and fragment; inline and unsupported source schemes return null. The response includes total and truncation.
 - Frame inventory describes the embedding elements, not the live frame navigation tree. It never reads frame contents or executes commands in child frames. All existing tab and document guards remain in effect.
+
+
+### Composing general DOM operations
+
+Use the authenticated `POST /commands` API with the exact named Firefox
+`container` and explicit `tabId`. Inspect the current document before acting;
+selectors below are illustrative fixture selectors, not a supported site API.
+
+- **Rename:** locate the exact item and its menu using `tabs.query` or
+  `tabs.queryAll`, open it with `tabs.click`, select Rename, enter the new
+  title with `tabs.type`, commit through the visible Save control, and verify
+  the resulting title with `tabs.readText`.
+- **Pin/unpin and archive/unarchive:** inspect the item's current state and
+  available action, open its scoped menu, click the explicit intended action,
+  and read back the resulting state. Do not blindly toggle or assume that a
+  previous menu or selector is still valid.
+- Use `tabs.waitFor` for asynchronous DOM changes. Reinspect after navigation
+  or ambiguous outcomes. Mutating commands require fresh unique request IDs;
+  do not retry an uncertain mutation under a new ID without verification.
+
+### Extract decoded image pixels
+
+Example command body:
+
+```json
+{
+  "cmd": "tabs.extractImage",
+  "container": "ESR test A",
+  "tabId": 11,
+  "selector": "#fixture-image"
+}
+```
+
+The result contains `mimeType: "image/png"`, `encoding: "base64"`,
+`base64`, `bytes`, `width` and `height`. Decode the base64 on the
+authorized client, verify the byte length, and save it as a PNG if required.
+The extension does not write a local file or fetch an arbitrary URL. The
+result is a canvas re-encoding of decoded pixels, not the original file or
+its metadata.
+
+Exactly one connected, fully decoded IMG element must match the selector.
+Limits are 4,000,000 decoded pixels and 300,000 PNG bytes. Missing, ambiguous,
+invalid, unloaded, oversized or canvas-unreadable images fail with structured
+errors; cross-origin canvas restrictions are not bypassed. All operations
+retain the named-container, allowed-origin, document-token and deadline
+checks. Do not export images without authorization or log image payloads.
+
+The synthetic DOM tests cover rename, pin/unpin, archive/unarchive and
+neighbor isolation, as well as image extraction dispatch and its error
+paths. They do not establish compatibility with a particular live site's
+menus or prove real-browser extraction of every image format.
