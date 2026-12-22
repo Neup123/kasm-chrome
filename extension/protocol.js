@@ -18,7 +18,7 @@
   const COMMANDS = Object.freeze([
     'containers.ensure', 'containers.list', 'tabs.create', 'tabs.navigate',
     'tabs.close', 'tabs.list', 'tabs.readText', 'tabs.eval', 'tabs.click', 'tabs.type',
-    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.scroll', 'tabs.listLinks', 'tabs.listImages', 'tabs.hover', 'tabs.focus', 'tabs.keySequence', 'tabs.screenshotFullPage', 'tabs.screenshotElement', 'tabs.pageMetadata', 'tabs.listFrames'
+    'tabs.setEffort', 'tabs.getMode', 'tabs.setMode', 'tabs.screenshot', 'tabs.approve', 'tabs.key', 'tabs.inspectAt', 'tabs.clickAt', 'tabs.mapInteractive', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.scroll', 'tabs.listLinks', 'tabs.listImages', 'tabs.hover', 'tabs.focus', 'tabs.keySequence', 'tabs.screenshotFullPage', 'tabs.screenshotElement', 'tabs.pageMetadata', 'tabs.listFrames', 'tabs.extractImage'
   ]);
   const COLORS = Object.freeze(['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar']);
   const ICONS = Object.freeze(['fingerprint', 'briefcase', 'dollar', 'cart', 'circle', 'gift', 'vacation', 'food']);
@@ -46,7 +46,7 @@
     'tabs.waitFor': ['tabId','selector','condition'], 'tabs.scrollIntoView': ['tabId','selector'],
     'tabs.scroll': ['tabId','selector','deltaX','deltaY'], 'tabs.listLinks': ['tabId'], 'tabs.listImages': ['tabId'],
     'tabs.hover': ['tabId','selector'], 'tabs.focus': ['tabId','selector'], 'tabs.keySequence': ['tabId','selector','keys'],
-    'tabs.pageMetadata': ['tabId'], 'tabs.listFrames': ['tabId']
+    'tabs.pageMetadata': ['tabId'], 'tabs.listFrames': ['tabId'], 'tabs.extractImage': ['tabId','selector']
   });
 
   class ProtocolError extends Error {
@@ -112,7 +112,7 @@
       }
     }
     if (input.selector !== undefined) result.selector = string(input.selector, 'selector', LIMITS.maxSelectorLength, false);
-    if (['tabs.click', 'tabs.type', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.hover', 'tabs.focus', 'tabs.screenshotElement'].includes(input.cmd) || (input.cmd === 'tabs.eval' && input.probe === 'elements')) {
+    if (['tabs.click', 'tabs.type', 'tabs.query', 'tabs.queryAll', 'tabs.waitFor', 'tabs.scrollIntoView', 'tabs.hover', 'tabs.focus', 'tabs.screenshotElement', 'tabs.extractImage'].includes(input.cmd) || (input.cmd === 'tabs.eval' && input.probe === 'elements')) {
       if (!result.selector) fail('INVALID_COMMAND', 'selector is required.');
     }
     if (input.cmd === 'tabs.waitFor') {
