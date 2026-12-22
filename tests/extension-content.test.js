@@ -975,3 +975,70 @@ test("extractImage dispatch returns bounded PNG data and preserves document guar
     assert.equal((await h.command('tabs.extractImage',{selector:'#image'})).error.code,'IMAGE_UNREADABLE');
   } finally { h.close(); }
 });
+
+test('generic DOM primitives compose rename, pin and archive with reversible state and exact targeting', async () => {
+  const h = harness('<section id="target"><span class="title">Original</span><button class="menu">Options</button></section><section id="other"><span class="title">Other</span><button class="menu">Options</button></section>', 'http://driver:8080/fixture');
+  try {
+    const target = h.document.querySelector('#target');
+    const other = h.document.querySelector('#other');
+    let pinned = false, archived = false, otherClicks = 0;
+    other.querySelector('button').onclick = () => otherClicks++;
+    target.querySelector('.menu').onclick = () => {
+      target.querySelector('.actions')?.remove();
+      const actions = h.document.createElement('div');
+      actions.className = 'actions';
+      actions.innerHTML = '<button class="rename">Rename</button><button class="pin"></button><button class="archive"></button>';
+      actions.querySelector('.pin').textContent = pinned ? 'Unpin' : 'Pin';
+      actions.querySelector('.archive').textContent = archived ? 'Unarchive' : 'Archive';
+      actions.querySelector('.rename').onclick = () => {
+        actions.remove();
+        const editor = h.document.createElement('input');
+        editor.className = 'editor';
+        editor.value = target.querySelector('.title').textContent;
+        const save = h.document.createElement('button');
+        save.className = 'save';
+        save.textContent = 'Save';
+        save.onclick = () => { target.querySelector('.title').textContent = editor.value; editor.remove(); save.remove(); };
+        target.append(editor, save);
+      };
+      actions.querySelector('.pin').onclick = () => {
+        pinned = !pinned; target.dataset.pinned = String(pinned); actions.remove();
+      };
+      actions.querySelector('.archive').onclick = () => {
+        archived = !archived; target.dataset.archived = String(archived); actions.remove();
+      };
+      target.append(actions);
+    };
+    const call = async (cmd, fields) => {
+      const reply = await h.command(cmd, fields);
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      return reply.result;
+    };
+    const click = selector => call('tabs.click', {selector});
+    const read = async selector => (await call('tabs.readText', {selector})).text;
+    assert.equal((await h.command('tabs.click', {selector:'.menu'})).error.code, 'ELEMENT_AMBIGUOUS');
+    assert.equal(otherClicks, 0);
+    await click('#target .menu');
+    await click('#target .rename');
+    await call('tabs.type', {selector:'#target .editor', text:'Renamed fixture'});
+    await click('#target .save');
+    assert.equal(await read('#target .title'), 'Renamed fixture');
+    for (const [action, initial, reverse, attribute] of [
+      ['pin', 'Pin', 'Unpin', 'pinned'],
+      ['archive', 'Archive', 'Unarchive', 'archived']
+    ]) {
+      await click('#target .menu');
+      assert.equal(await read('#target .' + action), initial);
+      await click('#target .' + action);
+      assert.equal(target.dataset[attribute], 'true');
+      await click('#target .menu');
+      assert.equal(await read('#target .' + action), reverse);
+      await click('#target .' + action);
+      assert.equal(target.dataset[attribute], 'false');
+    }
+    assert.equal(await read('#other .title'), 'Other');
+    assert.equal(otherClicks, 0);
+    assert.equal(other.hasAttribute('data-pinned'), false);
+    assert.equal(other.hasAttribute('data-archived'), false);
+  } finally { h.close(); }
+});
