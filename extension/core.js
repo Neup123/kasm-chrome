@@ -87,7 +87,12 @@
       const intermediate = await targetTab(request, identity);
       if (intermediate.url !== before.url) throw new AgentError("TARGET_CHANGED", "The tab URL changed during injection.");
       requireLive(request, isCurrent);
-      await browser.tabs.executeScript(before.id, { file: "/image-extraction.js", frameId: 0, runAt: "document_idle" });
+      if (request.cmd === "tabs.extractImage") {
+        await browser.tabs.executeScript(before.id, { file: "/image-extraction.js", frameId: 0, runAt: "document_idle" });
+        const imageTarget = await targetTab(request, identity);
+        if (imageTarget.url !== before.url) throw new AgentError("TARGET_CHANGED", "The tab URL changed during image helper injection.");
+        requireLive(request, isCurrent);
+      }
       const injected = await browser.tabs.executeScript(before.id, { file: "/content.js", frameId: 0, runAt: "document_idle" });
       const binding = injected?.[0];
       if (!binding || typeof binding.documentToken !== "string" || binding.url !== before.url) {
