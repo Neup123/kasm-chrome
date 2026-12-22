@@ -110,8 +110,10 @@ def main():
             props = run(['xprop', '-id', wid, '_NET_WM_WINDOW_TYPE', 'WM_CLASS'])
             normal = '_NET_WM_WINDOW_TYPE_NORMAL' in props
             type_count += int(normal)
-            # Firefox ESR can expose the case-sensitive class Firefox-esr.
-            if normal and re.search(r'WM_CLASS.*"(?:firefox|firefox-esr)"', props, re.IGNORECASE):
+            # The exact verified Firefox executable, profile, parent PID and
+            # normal window type establish identity. WM_CLASS is a configurable
+            # application label, not a process identity or security boundary.
+            if normal:
                 windows.append(wid)
         if windows:
             break
