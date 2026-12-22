@@ -192,6 +192,30 @@ async function main(){
   assert.equal(png.readUInt32BE(20),6);
   assert.equal((await request('/commands',{cmd:'tabs.extractImage',container:b.name,tabId:ta.tabId,selector:'#fixture-image'})).body.error?.code,'CONTAINER_MISMATCH');
   console.log('PASS: real ESR same-origin PNG extraction, decoded dimensions, bytes and wrong-container rejection');
+  // Save only the synthetic fixture response, on the API client filesystem.
+  // Exclusive creation in a private temporary directory; no browser downloads,
+  // production paths, or image content in logs.
+  const path = require('node:path');
+  const os = require('node:os');
+  const crypto = require('node:crypto');
+  const imageDir = fs.mkdtempSync(path.join(os.tmpdir(),'kasm-fixture-png-'));
+  try {
+    const file = path.join(imageDir,'fixture.png');
+    fs.writeFileSync(file,png,{flag:'wx',mode:0o600});
+    const stat = fs.lstatSync(file);
+    assert.ok(stat.isFile() && !stat.isSymbolicLink());
+    assert.equal(stat.size,image.bytes);
+    assert.equal(stat.mode & 0o777,0o600);
+    const persisted = fs.readFileSync(file);
+    assert.deepEqual(persisted,png);
+    assert.equal(crypto.createHash('sha256').update(persisted).digest('hex'),
+      crypto.createHash('sha256').update(png).digest('hex'));
+    assert.equal(persisted.readUInt32BE(16),image.width);
+    assert.equal(persisted.readUInt32BE(20),image.height);
+    assert.throws(()=>fs.writeFileSync(file,png,{flag:'wx',mode:0o600}),{code:'EEXIST'});
+    assert.deepEqual(fs.readFileSync(file),png);
+    console.log('PASS: client-side fixture PNG persisted, exact bytes and SHA-256 verified, private permissions and overwrite rejection');
+  } finally { fs.rmSync(imageDir,{recursive:true,force:true}); }
   for (const [selector, expected] of [
     ['#nonexistent-fixture-image','ELEMENT_NOT_FOUND'],
     ['#fixture-item, #fixture-image','ELEMENT_AMBIGUOUS'],
