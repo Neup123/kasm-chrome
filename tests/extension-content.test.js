@@ -948,3 +948,30 @@ test('frame inventory is bounded and does not inspect embedded documents or expo
     assert.equal(bounded.truncated,true);
   } finally { h.close(); }
 });
+
+test("extractImage dispatch returns bounded PNG data and preserves document guards", async () => {
+  const h = harness('<img id="image"><img id="other">', 'http://driver:8080/fixture');
+  try {
+    const image = h.document.querySelector('#image');
+    Object.defineProperties(image, {
+      complete: {value:true}, naturalWidth: {value:1}, naturalHeight: {value:1}
+    });
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII=';
+    let draws = 0;
+    h.window.HTMLCanvasElement.prototype.getContext = () => ({
+      drawImage(target,x,y) { assert.equal(target,image); assert.equal(x,0); assert.equal(y,0); draws++; }
+    });
+    h.window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,' + png;
+    const reply = await h.command('tabs.extractImage',{selector:'#image'});
+    assert.deepEqual(reply,{ok:true,result:{mimeType:'image/png',encoding:'base64',base64:png,bytes:Buffer.from(png,'base64').length,width:1,height:1}});
+    assert.equal((await h.command('tabs.extractImage',{selector:'img'})).error.code,'ELEMENT_AMBIGUOUS');
+    assert.equal((await h.command('tabs.extractImage',{selector:'#missing'})).error.code,'ELEMENT_NOT_FOUND');
+    assert.equal((await h.command('tabs.extractImage',{})).error.code,'INVALID_COMMAND');
+    assert.equal((await h.command('tabs.extractImage',{selector:'#image',deadline:999})).error.code,'COMMAND_EXPIRED');
+    assert.equal((await h.command('tabs.extractImage',{selector:'#image'},{documentToken:'wrong'})).error.code,'TARGET_CHANGED');
+    assert.equal((await h.command('tabs.extractImage',{selector:'#image'},{},{id:'other'})).error.code,'SENDER_FORBIDDEN');
+    assert.equal(draws,1);
+    h.window.HTMLCanvasElement.prototype.toDataURL = () => { throw new Error('tainted'); };
+    assert.equal((await h.command('tabs.extractImage',{selector:'#image'})).error.code,'IMAGE_UNREADABLE');
+  } finally { h.close(); }
+});
