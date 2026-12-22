@@ -90,19 +90,28 @@ def main():
     boot = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
     # Require normal top-level windows owned by the exact parent. No title
     # matching, no input events, no direct dialog close or dismissal.
-    windows = []
-    for line in run(['wmctrl', '-lp']).splitlines():
-        fields = line.split(None, 4)
-        if len(fields) < 4 or fields[2] != str(pid):
-            continue
-        wid = fields[0]
-        if not re.fullmatch(r'0x[0-9a-fA-F]+', wid):
-            raise RuntimeError('Invalid window identifier')
-        props = run(['xprop', '-id', wid, '_NET_WM_WINDOW_TYPE', 'WM_CLASS'])
-        if '_NET_WM_WINDOW_TYPE_NORMAL' in props and re.search(r'WM_CLASS.*"(?:firefox|Firefox|firefox-esr)"', props):
-            windows.append(wid)
-    if not windows:
-        raise RuntimeError('No verified normal Firefox windows; no close sent')
+    # The bridge can become ready before the window manager publishes its
+    # normal-window properties. Wait briefly without weakening ownership.
+    deadline = time.monotonic() + 5
+    while True:
+        if parents() != original or Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19] != boot:
+            raise RuntimeError('Firefox process changed while waiting for windows; refusing')
+        windows = []
+        for line in run(['wmctrl', '-lp']).splitlines():
+            fields = line.split(None, 4)
+            if len(fields) < 4 or fields[2] != str(pid):
+                continue
+            wid = fields[0]
+            if not re.fullmatch(r'0x[0-9a-fA-F]+', wid):
+                raise RuntimeError('Invalid window identifier')
+            props = run(['xprop', '-id', wid, '_NET_WM_WINDOW_TYPE', 'WM_CLASS'])
+            if '_NET_WM_WINDOW_TYPE_NORMAL' in props and re.search(r'WM_CLASS.*"(?:firefox|Firefox|firefox-esr)"', props):
+                windows.append(wid)
+        if windows:
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError('No verified normal Firefox windows; no close sent')
+        time.sleep(.1)
     hold = directory/'hold'
     if (directory/'exit').exists():
         raise RuntimeError('Unexpected prior exit receipt; refusing stale success')
